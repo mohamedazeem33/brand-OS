@@ -59,7 +59,7 @@ function randomPassword(length = 16) {
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MIN_PASSWORD_LENGTH = 8;
-const TAHA_PAGE_ID = "104523992487431";
+const TAHA_PAGE_ID = "909333612260598";
 const FORM_ID_REGEX = /^\d{14,18}$/;
 
 interface VerifiedMetaLeadForm {
