@@ -753,15 +753,16 @@ console.log("PASS 7: [SIMULATION] Database trigger column protection (direct cli
     ...appSource.matchAll(/supabase\.functions\.invoke\('team-admin',\s*\{([\s\S]*?)\}\);/g),
   ];
 
-  // Confirm all five Meta Form Manager frontend invocations exist and explicitly pass method: 'PATCH'
+  // Confirm all six Meta Form Manager frontend invocations exist and explicitly pass method: 'PATCH'
   assert.equal(
     invokeMatches.length,
-    5,
-    `Expected exactly 5 Meta Form Manager team-admin invocations in src/App.tsx, found ${invokeMatches.length}`
+    6,
+    `Expected exactly 6 Meta Form Manager team-admin invocations in src/App.tsx, found ${invokeMatches.length}`
   );
 
   const expectedActions = [
     "verify_and_register_meta_form",
+    "set_meta_form_specialization",
     "verify_and_register_meta_form",
     "set_meta_form_status",
     "rename_meta_form",

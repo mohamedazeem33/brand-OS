@@ -59,7 +59,24 @@ import {
 import { supabase } from '@/lib/supabase';
 import { parseMetaInstantFormUrl } from '@/lib/metaFormParser';
 
-type Profile = { id: string; email: string; full_name: string; role: string; is_active: boolean };
+type SalesSpecialization = 'performance_marketing' | 'personal_branding';
+const salesSpecializations: { id: SalesSpecialization; label: string }[] = [
+  { id: 'performance_marketing', label: 'Performance Marketing' },
+  { id: 'personal_branding', label: 'Personal Branding' },
+];
+const specializationLabels: Record<SalesSpecialization, string> = {
+  performance_marketing: 'Performance Marketing',
+  personal_branding: 'Personal Branding',
+};
+
+type Profile = {
+  id: string;
+  email: string;
+  full_name: string;
+  role: string;
+  is_active: boolean;
+  specialization?: SalesSpecialization | null;
+};
 
 type Lead = {
   id: string;
@@ -290,7 +307,7 @@ function App() {
   useEffect(() => {
     if (view === 'set_password' || view === 'invite_error') return;
     if (!session) { setProfile(null); setView('login'); return; }
-    supabase.from('profiles').select('id, email, full_name, role, is_active').eq('id', session.user.id).maybeSingle().then(async ({ data, error }) => {
+    supabase.from('profiles').select('id, email, full_name, role, is_active, specialization').eq('id', session.user.id).maybeSingle().then(async ({ data, error }) => {
       if (error || !data || !data.is_active) {
         await supabase.auth.signOut().catch(() => {});
         setProfile(null);
@@ -476,7 +493,7 @@ function Workspace({
 
     const profilesQuery = supabase
       .from('profiles')
-      .select('id, email, full_name, role, is_active')
+      .select('id, email, full_name, role, is_active, specialization')
       .eq('is_active', true)
       .order('full_name');
 
@@ -692,6 +709,7 @@ function Workspace({
       {isAdmin && page === 'settings' && (
         <SettingsPage
           profile={profile}
+          profiles={profiles}
           onDirtyChange={setHasUnsavedSettings}
           onAgencyBrandingChange={onAgencyBrandingChange}
         />
@@ -3072,7 +3090,10 @@ const teamRoles: { id: string; label: string }[] = [
 ];
 const roleLabels: Record<string, string> = Object.fromEntries(teamRoles.map((r) => [r.id, r.label]));
 
-async function callTeamAdmin(action: 'create' | 'set_role' | 'toggle_active' | 'delete_employee', payload: Record<string, unknown>) {
+async function callTeamAdmin(
+  action: 'create' | 'set_role' | 'set_specialization' | 'toggle_active' | 'delete_employee',
+  payload: Record<string, unknown>
+) {
   const { data: { session } } = await supabase.auth.getSession();
   if (!session?.access_token) throw new Error('You are not signed in. Please sign in to continue.');
   const method = action === 'create' ? 'POST' : action === 'delete_employee' ? 'DELETE' : 'PATCH';
@@ -3099,7 +3120,13 @@ async function callTeamAdmin(action: 'create' | 'set_role' | 'toggle_active' | '
     }
     throw new Error(message);
   }
-  return (await response.json()) as { method?: 'invite' | 'temp_password'; temp_password?: string; success?: boolean; message?: string };
+  return (await response.json()) as {
+    method?: 'invite' | 'temp_password';
+    temp_password?: string;
+    success?: boolean;
+    message?: string;
+    specialization?: SalesSpecialization | null;
+  };
 }
 
 function TeamPage({ profile }: { profile: Profile }) {
@@ -3114,12 +3141,21 @@ function TeamPage({ profile }: { profile: Profile }) {
   const [statusFilter, setStatusFilter] = useState('All status');
   const [showAdd, setShowAdd] = useState(false);
   const [actionRow, setActionRow] = useState<Profile | null>(null);
-  const [confirmState, setConfirmState] = useState<{ profile: Profile; action: 'set_role' | 'toggle_active' | 'delete_employee'; newRole?: string; newActive?: boolean } | null>(null);
+  const [confirmState, setConfirmState] = useState<{
+    profile: Profile;
+    action: 'set_role' | 'set_specialization' | 'toggle_active' | 'delete_employee';
+    newRole?: string;
+    newSpecialization?: SalesSpecialization | null;
+    newActive?: boolean;
+  } | null>(null);
   const [working, setWorking] = useState(false);
 
   const loadEmployees = async () => {
     setLoading(true); setLoadError('');
-    const { data, error: err } = await supabase.from('profiles').select('id, email, full_name, role, is_active').order('full_name');
+    const { data, error: err } = await supabase
+      .from('profiles')
+      .select('id, email, full_name, role, is_active, specialization')
+      .order('full_name');
     if (err) setLoadError(friendlyError());
     else setEmployees((data ?? []) as Profile[]);
     setLoading(false);
@@ -3127,7 +3163,12 @@ function TeamPage({ profile }: { profile: Profile }) {
   useEffect(() => { loadEmployees(); }, []);
 
   const filtered = useMemo(() => employees.filter((e) =>
-    [e.full_name, e.email, roleLabels[e.role] ?? e.role].join(' ').toLowerCase().includes(query.toLowerCase()) &&
+    [
+      e.full_name,
+      e.email,
+      roleLabels[e.role] ?? e.role,
+      e.role === 'sales' && e.specialization ? specializationLabels[e.specialization] : '',
+    ].join(' ').toLowerCase().includes(query.toLowerCase()) &&
     (roleFilter === 'All roles' || e.role === roleFilter) &&
     (statusFilter === 'All status' || (statusFilter === 'Active' ? e.is_active : !e.is_active))),
     [employees, query, roleFilter, statusFilter]);
@@ -3140,7 +3181,19 @@ function TeamPage({ profile }: { profile: Profile }) {
     try {
       if (confirmState.action === 'set_role' && confirmState.newRole) {
         await callTeamAdmin('set_role', { user_id: confirmState.profile.id, role: confirmState.newRole });
-        setActionSuccess(`Role for ${confirmState.profile.full_name} updated successfully.`);
+        setActionSuccess(
+          confirmState.newRole !== 'sales' && confirmState.profile.specialization
+            ? `Role for ${confirmState.profile.full_name} updated and sales specialization cleared.`
+            : `Role for ${confirmState.profile.full_name} updated successfully.`
+        );
+      } else if (confirmState.action === 'set_specialization') {
+        const res = await callTeamAdmin('set_specialization', {
+          user_id: confirmState.profile.id,
+          specialization: confirmState.newSpecialization ?? null,
+        });
+        setActionSuccess(
+          res?.message || `Sales specialization for ${confirmState.profile.full_name} updated successfully.`
+        );
       } else if (confirmState.action === 'toggle_active') {
         const res = await callTeamAdmin('toggle_active', { user_id: confirmState.profile.id, is_active: confirmState.newActive ?? false });
         setActionSuccess(res?.message || (confirmState.newActive ? `Account for ${confirmState.profile.full_name} activated successfully.` : `Account for ${confirmState.profile.full_name} deactivated successfully.`));
@@ -3183,7 +3236,20 @@ function TeamPage({ profile }: { profile: Profile }) {
     ) : (
       <div className="lead-table-wrap"><table className="lead-table"><thead><tr><th>Member</th><th>Role</th><th>Status</th><th>Created</th><th /></tr></thead><tbody>
       {filtered.map((e) => <tr key={e.id}><td><div className="table-person"><div className="small-avatar" style={{ opacity: e.is_active ? 1 : 0.45 }}>{e.full_name.slice(0, 1).toUpperCase()}</div><div><strong>{e.full_name}</strong><span>{e.email}</span></div></div></td>
-        <td><span className={`team-role-pill ${e.role}`}>{e.role === 'admin' ? 'Admin' : roleLabels[e.role] ?? e.role}</span></td>
+        <td>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span className={`team-role-pill ${e.role}`}>{e.role === 'admin' ? 'Admin' : roleLabels[e.role] ?? e.role}</span>
+            {e.role === 'sales' && (
+              <span
+                className={`system-status-pill ${e.specialization ? 'verified' : 'neutral'}`}
+                style={{ fontSize: 10, padding: '3px 7px' }}
+                title={e.specialization ? `Lead assignment pool: ${specializationLabels[e.specialization]}` : 'No specialization pool assigned'}
+              >
+                {e.specialization ? specializationLabels[e.specialization] : 'No Pool'}
+              </span>
+            )}
+          </div>
+        </td>
         <td><span className={`active-pill ${e.is_active ? 'on' : 'off'}`}><span className="active-dot" />{e.is_active ? 'Active' : 'Inactive'}</span></td>
         <td><span className="muted">Team member</span></td>
         <td>{isAdmin && e.role !== 'admin' ? <button className="row-action" aria-label={`Manage ${e.full_name}`} onClick={() => setActionRow(e)}><MoreHorizontal size={18} /></button> : <span className="muted">—</span>}</td>
@@ -3191,7 +3257,22 @@ function TeamPage({ profile }: { profile: Profile }) {
     </tbody></table></div>
     )}
     {showAdd && isAdmin && <AddEmployeeModal onClose={() => setShowAdd(false)} onCreated={async () => { setShowAdd(false); await loadEmployees(); }} />}
-    {actionRow && isAdmin && <EmployeeActionDrawer profile={actionRow} onClose={() => setActionRow(null)} onConfirm={(action, value) => { setActionRow(null); setConfirmState({ profile: actionRow, action, newRole: action === 'set_role' ? (value as string) : undefined, newActive: action === 'toggle_active' ? Boolean(value) : undefined }); }} />}
+    {actionRow && isAdmin && (
+      <EmployeeActionDrawer
+        profile={actionRow}
+        onClose={() => setActionRow(null)}
+        onConfirm={(action, value) => {
+          setActionRow(null);
+          setConfirmState({
+            profile: actionRow,
+            action,
+            newRole: action === 'set_role' ? (value as string) : undefined,
+            newSpecialization: action === 'set_specialization' ? ((value as SalesSpecialization | null) ?? null) : undefined,
+            newActive: action === 'toggle_active' ? Boolean(value) : undefined,
+          });
+        }}
+      />
+    )}
     {confirmState && <ConfirmDialog state={confirmState} working={working} onCancel={() => setConfirmState(null)} onConfirm={runAction} />}
   </div>;
 }
@@ -3200,6 +3281,7 @@ function AddEmployeeModal({ onClose, onCreated }: { onClose: () => void; onCreat
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [role, setRole] = useState(teamRoles[0].id);
+  const [specialization, setSpecialization] = useState<SalesSpecialization | ''>('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<{ method: string; temp_password?: string } | null>(null);
@@ -3208,7 +3290,13 @@ function AddEmployeeModal({ onClose, onCreated }: { onClose: () => void; onCreat
   const submit = async (event: FormEvent) => {
     event.preventDefault(); setSaving(true); setError(''); setResult(null);
     try {
-      const res = await callTeamAdmin('create', { full_name: fullName, email, role, app_url: window.location.origin });
+      const res = await callTeamAdmin('create', {
+        full_name: fullName,
+        email,
+        role,
+        specialization: role === 'sales' ? (specialization || null) : null,
+        app_url: window.location.origin,
+      });
       setResult({ method: res.method ?? 'invite', temp_password: res.temp_password });
     } catch (e) {
       setError(e instanceof Error ? e.message : friendlyError());
@@ -3227,7 +3315,22 @@ function AddEmployeeModal({ onClose, onCreated }: { onClose: () => void; onCreat
       {!result ? <form className="lead-form" onSubmit={submit}><p className="team-helper">The employee will receive an email invitation to set their own password and sign in.</p><div className="form-grid">
         <label>Full name<input value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="e.g. Sara Ahmed" required /></label>
         <label>Email address<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@taha.in" required /></label>
-        <label className="form-grid-full">Role<select value={role} onChange={(e) => setRole(e.target.value)}>{teamRoles.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}</select></label>
+        <label className="form-grid-full">Role<select value={role} onChange={(e) => {
+          const nextRole = e.target.value;
+          setRole(nextRole);
+          if (nextRole !== 'sales') setSpecialization('');
+        }}>{teamRoles.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}</select></label>
+        {role === 'sales' && (
+          <label className="form-grid-full">
+            Sales specialization pool
+            <select value={specialization} onChange={(e) => setSpecialization(e.target.value as SalesSpecialization | '')}>
+              <option value="">Not assigned (excluded from specialized form pools)</option>
+              {salesSpecializations.map((s) => (
+                <option key={s.id} value={s.id}>{s.label}</option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
       {error && <div className="auth-message"><CircleAlert size={16} />{error}</div>}
       <div className="drawer-footer"><button type="button" className="outline-button" onClick={onClose}>Cancel</button><button className="lime-button" disabled={saving}>{saving ? 'Sending invite…' : <>Send invite <ArrowUpRight size={17} /></>}</button></div></form>
@@ -3244,14 +3347,62 @@ function AddEmployeeModal({ onClose, onCreated }: { onClose: () => void; onCreat
   </div>;
 }
 
-function EmployeeActionDrawer({ profile, onClose, onConfirm }: { profile: Profile; onClose: () => void; onConfirm: (action: 'set_role' | 'toggle_active' | 'delete_employee', value: string | boolean) => void }) {
+function EmployeeActionDrawer({
+  profile,
+  onClose,
+  onConfirm,
+}: {
+  profile: Profile;
+  onClose: () => void;
+  onConfirm: (
+    action: 'set_role' | 'set_specialization' | 'toggle_active' | 'delete_employee',
+    value: string | boolean | null
+  ) => void;
+}) {
   const [selectedRole, setSelectedRole] = useState(profile.role);
+  const [selectedSpecialization, setSelectedSpecialization] = useState<SalesSpecialization | ''>(
+    profile.specialization ?? ''
+  );
+  const currentSpec = profile.specialization ?? null;
+  const nextSpec = selectedSpecialization || null;
+
   return <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
     <section className="lead-drawer"><div className="drawer-header"><div><p className="eyebrow">Manage member</p><h2>{profile.full_name}</h2></div><button className="close-button" onClick={onClose}><X size={20} /></button></div>
       <div className="lead-form">
         <label className="team-email-label">Email<input value={profile.email} readOnly disabled /></label>
         <label className="form-grid-full team-role-label">Role<select value={selectedRole} onChange={(e) => setSelectedRole(e.target.value)}>{teamRoles.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}</select></label>
         <div className="drawer-footer"><button className="outline-button" onClick={onClose}>Cancel</button><button className="lime-button" disabled={selectedRole === profile.role} onClick={() => onConfirm('set_role', selectedRole)}>Save role <ArrowUpRight size={17} /></button></div>
+        {profile.role === 'sales' && (
+          <>
+            <div className="team-divider" />
+            <p className="eyebrow">Lead Routing Pool</p>
+            <label className="form-grid-full team-role-label">
+              Sales specialization
+              <select
+                value={selectedSpecialization}
+                onChange={(e) => setSelectedSpecialization(e.target.value as SalesSpecialization | '')}
+              >
+                <option value="">Not assigned (Excluded from specialized form pools)</option>
+                {salesSpecializations.map((s) => (
+                  <option key={s.id} value={s.id}>{s.label}</option>
+                ))}
+              </select>
+            </label>
+            <p style={{ margin: '0 0 10px', fontSize: 12, color: '#687064' }}>
+              Changes apply to future lead assignments only. Existing lead ownership is preserved.
+            </p>
+            <div className="drawer-footer">
+              <button
+                type="button"
+                className="lime-button"
+                disabled={nextSpec === currentSpec}
+                onClick={() => onConfirm('set_specialization', nextSpec)}
+              >
+                Save specialization <ArrowUpRight size={17} />
+              </button>
+            </div>
+          </>
+        )}
         <div className="team-divider" />
         <p className="eyebrow">Access</p>
         <div className="team-toggle-row"><div><strong>{profile.is_active ? 'Deactivate account' : 'Activate account'}</strong><span>{profile.is_active ? 'Prevent sign-in without deleting the account.' : 'Allow this member to sign in again.'}</span></div><button className="outline-button" onClick={() => onConfirm('toggle_active', !profile.is_active)}>{profile.is_active ? 'Deactivate' : 'Activate'}</button></div>
@@ -3276,7 +3427,23 @@ function EmployeeActionDrawer({ profile, onClose, onConfirm }: { profile: Profil
   </div>;
 }
 
-function ConfirmDialog({ state, working, onCancel, onConfirm }: { state: { profile: Profile; action: 'set_role' | 'toggle_active' | 'delete_employee'; newRole?: string; newActive?: boolean }; working: boolean; onCancel: () => void; onConfirm: () => void }) {
+function ConfirmDialog({
+  state,
+  working,
+  onCancel,
+  onConfirm,
+}: {
+  state: {
+    profile: Profile;
+    action: 'set_role' | 'set_specialization' | 'toggle_active' | 'delete_employee';
+    newRole?: string;
+    newSpecialization?: SalesSpecialization | null;
+    newActive?: boolean;
+  };
+  working: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
   if (state.action === 'delete_employee') {
     return (
       <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
@@ -3312,10 +3479,14 @@ function ConfirmDialog({ state, working, onCancel, onConfirm }: { state: { profi
   }
 
   const text = state.action === 'set_role'
-    ? `Change ${state.profile.full_name}'s role to ${roleLabels[state.newRole ?? ''] ?? state.newRole}?`
-    : state.newActive
-      ? `Activate ${state.profile.full_name}'s account?`
-      : `Deactivate ${state.profile.full_name}'s account? They will not be able to sign in.`;
+    ? (state.newRole !== 'sales' && state.profile.specialization
+      ? `Change ${state.profile.full_name}'s role to ${roleLabels[state.newRole ?? ''] ?? state.newRole}? Their current sales specialization will be cleared.`
+      : `Change ${state.profile.full_name}'s role to ${roleLabels[state.newRole ?? ''] ?? state.newRole}?`)
+    : state.action === 'set_specialization'
+      ? `Change ${state.profile.full_name}'s sales specialization to ${state.newSpecialization ? specializationLabels[state.newSpecialization] : 'Unassigned'}? Existing leads assigned to them will not change.`
+      : state.newActive
+        ? `Activate ${state.profile.full_name}'s account?`
+        : `Deactivate ${state.profile.full_name}'s account? They will not be able to sign in.`;
   return <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onCancel(); }}><section className="confirm-dialog"><p>{text}</p><div className="drawer-footer"><button className="outline-button" onClick={onCancel} disabled={working}>Cancel</button><button className="lime-button" onClick={onConfirm} disabled={working}>{working ? 'Saving…' : 'Confirm'}</button></div></section></div>;
 }
 
@@ -4433,6 +4604,7 @@ type MetaLeadForm = {
   name: string;
   meta_form_name?: string;
   status?: string;
+  specialization?: SalesSpecialization | null;
   connection_status?: 'saved' | 'connected' | 'receiving_leads';
   page_id?: string;
   verified_page_id?: string;
@@ -4466,10 +4638,12 @@ type SettingsSection = 'profile' | 'integrations';
 
 function SettingsPage({
   profile,
+  profiles: initialProfiles = [],
   onDirtyChange,
   onAgencyBrandingChange,
 }: {
   profile: Profile;
+  profiles?: Profile[];
   onDirtyChange?: (dirty: boolean) => void;
   onAgencyBrandingChange?: (branding: { agency_name: string; logo_url: string | null }) => void;
 }) {
@@ -4499,6 +4673,10 @@ function SettingsPage({
   // Meta Instant Form manager state
   const [instantFormLink, setInstantFormLink] = useState('');
   const [instantFormName, setInstantFormName] = useState('');
+  const [instantFormSpecialization, setInstantFormSpecialization] = useState<SalesSpecialization | ''>('');
+  const [activeSalesProfiles, setActiveSalesProfiles] = useState<Profile[]>(() =>
+    initialProfiles.filter((p) => p.role === 'sales' && p.is_active)
+  );
   const [verifyingForm, setVerifyingForm] = useState(false);
   const [formFeedback, setFormFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [editingFormId, setEditingFormId] = useState<string | null>(null);
@@ -4518,19 +4696,31 @@ function SettingsPage({
   const [error, setError] = useState('');
   const [showCancelModal, setShowCancelModal] = useState(false);
 
-  // Load agency settings
+  // Load agency settings and active sales pools
   const loadSettings = async () => {
     setLoading(true);
     setError('');
     try {
-      const { data, error: fetchError } = await supabase
-        .from('agency_settings')
-        .select('*')
-        .order('id', { ascending: true })
-        .limit(1)
-        .maybeSingle();
+      const [settingsRes, salesRes] = await Promise.all([
+        supabase
+          .from('agency_settings')
+          .select('*')
+          .order('id', { ascending: true })
+          .limit(1)
+          .maybeSingle(),
+        supabase
+          .from('profiles')
+          .select('id, email, full_name, role, is_active, specialization')
+          .eq('role', 'sales')
+          .eq('is_active', true),
+      ]);
 
-      if (fetchError) throw fetchError;
+      if (settingsRes.error) throw settingsRes.error;
+      const data = settingsRes.data;
+
+      if (!salesRes.error && salesRes.data) {
+        setActiveSalesProfiles(salesRes.data as Profile[]);
+      }
 
       if (data) {
         setSettings(data);
@@ -4733,6 +4923,11 @@ function SettingsPage({
     setShowCancelModal(false);
   };
 
+  const poolCounts = useMemo<Record<SalesSpecialization, number>>(() => ({
+    performance_marketing: activeSalesProfiles.filter((p) => p.specialization === 'performance_marketing').length,
+    personal_branding: activeSalesProfiles.filter((p) => p.specialization === 'personal_branding').length,
+  }), [activeSalesProfiles]);
+
   // Meta Lead Form Manager actions via Admin backend service
   const handleAddForm = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -4747,6 +4942,7 @@ function SettingsPage({
           action: 'verify_and_register_meta_form',
           form_url: instantFormLink.trim(),
           custom_name: instantFormName.trim(),
+          specialization: instantFormSpecialization || null,
         },
       });
 
@@ -4765,6 +4961,7 @@ function SettingsPage({
       });
       setInstantFormLink('');
       setInstantFormName('');
+      setInstantFormSpecialization('');
       if (data.forms && settings) {
         setSettings({ ...settings, meta_lead_forms: data.forms });
       } else {
@@ -4778,6 +4975,46 @@ function SettingsPage({
       });
     } finally {
       setVerifyingForm(false);
+    }
+  };
+
+  const handleUpdateFormSpecialization = async (
+    formItem: MetaLeadForm,
+    nextSpecialization: SalesSpecialization | ''
+  ) => {
+    setFormActionInProgress(formItem.id);
+    setFormFeedback(null);
+    try {
+      const { data, error: fnError } = await supabase.functions.invoke('team-admin', {
+        method: 'PATCH',
+        body: {
+          action: 'set_meta_form_specialization',
+          form_id: formItem.id,
+          specialization: nextSpecialization || null,
+        },
+      });
+
+      if (fnError || !data?.success) {
+        setFormFeedback({
+          type: 'error',
+          message: data?.error || fnError?.message || 'Failed to update form specialization.',
+        });
+        return;
+      }
+
+      setFormFeedback({
+        type: 'success',
+        message: data.message || 'Form specialization updated successfully.',
+      });
+      if (data.forms && settings) {
+        setSettings({ ...settings, meta_lead_forms: data.forms });
+      } else {
+        await loadSettings();
+      }
+    } catch (err: any) {
+      setFormFeedback({ type: 'error', message: err.message || 'Error updating form specialization.' });
+    } finally {
+      setFormActionInProgress(null);
     }
   };
 
@@ -5229,6 +5466,29 @@ function SettingsPage({
                       onChange={(e) => setInstantFormName(e.target.value)}
                       disabled={verifyingForm}
                     />
+                    <select
+                      aria-label="Sales specialization pool"
+                      value={instantFormSpecialization}
+                      onChange={(e) => setInstantFormSpecialization(e.target.value as SalesSpecialization | '')}
+                      disabled={verifyingForm}
+                      style={{ minWidth: 210 }}
+                    >
+                      <option value="">Unassigned (Legacy rotation)</option>
+                      {salesSpecializations.map((spec) => (
+                        <option key={spec.id} value={spec.id}>
+                          {spec.label} ({poolCounts[spec.id]} active)
+                        </option>
+                      ))}
+                    </select>
+
+                    {instantFormSpecialization && poolCounts[instantFormSpecialization] === 0 && (
+                      <div style={{ fontSize: 12, color: '#986a30', background: '#fffbeb', border: '1px solid #fde68a', padding: '6px 10px', borderRadius: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <AlertTriangle size={14} />
+                        <span>
+                          No active <strong>{specializationLabels[instantFormSpecialization]}</strong> salespeople. Leads will arrive unassigned until a salesperson is assigned to this pool.
+                        </span>
+                      </div>
+                    )}
 
                     {parsedFormLink && (
                       <div style={{ marginTop: 2 }}>
@@ -5282,10 +5542,14 @@ function SettingsPage({
                       const isSigned = !!(formItem.verification_sig && formItem.verification_sig.trim());
                       const isActive = formItem.status === 'active' && isSigned;
                       const isBusy = formActionInProgress === formItem.id;
+                      const formSpec = formItem.specialization && specializationLabels[formItem.specialization]
+                        ? formItem.specialization
+                        : null;
+                      const emptySpecPool = Boolean(formSpec && poolCounts[formSpec] === 0);
 
                       return (
-                        <div key={formItem.id} className="meta-form-row">
-                          <div className="meta-form-info" style={{ flex: 1 }}>
+                        <div key={formItem.id} className="meta-form-row" style={{ flexWrap: 'wrap', gap: 10 }}>
+                          <div className="meta-form-info" style={{ flex: 1, minWidth: 240 }}>
                             <div className="meta-form-icon">
                               <FileText size={16} />
                             </div>
@@ -5320,11 +5584,17 @@ function SettingsPage({
                                 </div>
                               ) : (
                                 <>
-                                  <div className="meta-form-name-row">
+                                  <div className="meta-form-name-row" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                                     <strong style={{ fontSize: 13, color: '#20221d' }}>{formItem.name}</strong>
                                     {formItem.meta_form_name && formItem.meta_form_name !== formItem.name && (
                                       <small style={{ fontSize: 11, color: '#7b8375' }}>({formItem.meta_form_name})</small>
                                     )}
+                                    <span
+                                      className={`system-status-pill ${formSpec ? 'connected' : 'neutral'}`}
+                                      style={{ fontSize: 10, padding: '2px 7px' }}
+                                    >
+                                      {formSpec ? specializationLabels[formSpec] : 'Unassigned (Legacy)'}
+                                    </span>
                                   </div>
                                   <div className="meta-form-id-meta">
                                     <span>Form ID: <code>{formItem.id}</code></span>
@@ -5336,7 +5606,23 @@ function SettingsPage({
                             </div>
                           </div>
 
-                          <div className="meta-form-actions" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                          <div className="meta-form-actions" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                            <select
+                              aria-label={`Specialization for ${formItem.name}`}
+                              value={formSpec ?? ''}
+                              disabled={isBusy || !isSigned}
+                              title={!isSigned ? 'Verify this form with Meta before assigning a specialization pool' : 'Assign sales specialization pool'}
+                              style={{ fontSize: 12, padding: '4px 8px', minHeight: 28 }}
+                              onChange={(e) => handleUpdateFormSpecialization(formItem, e.target.value as SalesSpecialization | '')}
+                            >
+                              <option value="">Unassigned (Legacy rotation)</option>
+                              {salesSpecializations.map((spec) => (
+                                <option key={spec.id} value={spec.id}>
+                                  {spec.label} ({poolCounts[spec.id]} active)
+                                </option>
+                              ))}
+                            </select>
+
                             {!isSigned ? (
                               <span className="system-status-pill unverified" title="Missing cryptographic verification signature. Must be verified with Meta to activate.">
                                 Unverified
@@ -5383,6 +5669,28 @@ function SettingsPage({
                               <Trash2 size={14} style={{ color: '#99544a' }} />
                             </button>
                           </div>
+
+                          {emptySpecPool && formSpec && (
+                            <div
+                              style={{
+                                width: '100%',
+                                fontSize: 12,
+                                color: '#986a30',
+                                background: '#fffbeb',
+                                border: '1px solid #fde68a',
+                                padding: '6px 10px',
+                                borderRadius: 4,
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 6,
+                              }}
+                            >
+                              <AlertTriangle size={14} />
+                              <span>
+                                No active <strong>{specializationLabels[formSpec]}</strong> salespeople. Leads from this form will be saved as <strong>Unassigned</strong> (never routed to another pool).
+                              </span>
+                            </div>
+                          )}
                         </div>
                       );
                     })}

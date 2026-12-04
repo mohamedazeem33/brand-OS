@@ -62,20 +62,35 @@ function adminClient() {
 
 const TAHA_PAGE_ID = "909333612260598";
 const FORM_ID_REGEX = /^\d{14,18}$/;
+const ALLOWED_SPECIALIZATIONS = ["performance_marketing", "personal_branding"] as const;
 
 /**
  * Deterministic Canonical JSON stringification for Form Registry HMAC.
- * Strictly ordered keys (ASCII order):
- * id, meta_form_name, status, verified_at, verified_by, verified_page_id
+ * Preserves legacy 6-key payload when specialization is unset, and includes
+ * specialization in strict ASCII key order when mapped:
+ * id, meta_form_name, [specialization], status, verified_at, verified_by, verified_page_id
  */
 function canonicalizeFormPayload(data: {
   id: string;
   meta_form_name: string;
   status: "active" | "inactive";
+  specialization?: string | null;
   verified_at: string;
   verified_by: string;
   verified_page_id: string;
 }): string {
+  const cleanSpec = typeof data.specialization === "string" ? data.specialization.trim().toLowerCase() : "";
+  if (cleanSpec) {
+    return JSON.stringify({
+      id: String(data.id || "").trim(),
+      meta_form_name: String(data.meta_form_name || "").trim(),
+      specialization: cleanSpec,
+      status: data.status,
+      verified_at: String(data.verified_at || "").trim(),
+      verified_by: String(data.verified_by || "").trim(),
+      verified_page_id: String(data.verified_page_id || "").trim(),
+    });
+  }
   return JSON.stringify({
     id: String(data.id || "").trim(),
     meta_form_name: String(data.meta_form_name || "").trim(),
@@ -439,6 +454,7 @@ Deno.serve(async (req: Request) => {
         id: matchedForm.id,
         meta_form_name: matchedForm.meta_form_name || matchedForm.name,
         status: matchedForm.status,
+        specialization: matchedForm.specialization ?? null,
         verified_at: matchedForm.verified_at,
         verified_by: matchedForm.verified_by,
         verified_page_id: matchedForm.verified_page_id || TAHA_PAGE_ID,
@@ -464,6 +480,25 @@ Deno.serve(async (req: Request) => {
           ignored: true,
           reason: "inactive_form",
           message: `Lead ignored: Form '${matchedForm.name}' (${job.form_id}) is currently deactivated.`,
+        });
+        continue;
+      }
+
+      // Resolve configured sales specialization (null preserves legacy unmapped behavior)
+      const rawFormSpec = typeof matchedForm.specialization === "string"
+        ? matchedForm.specialization.trim().toLowerCase()
+        : "";
+      const formSpecialization = rawFormSpec
+        ? ((ALLOWED_SPECIALIZATIONS as readonly string[]).includes(rawFormSpec) ? rawFormSpec : "INVALID")
+        : null;
+
+      if (formSpecialization === "INVALID") {
+        console.warn(`[meta-lead-webhook] Discarded lead: Form '${job.form_id}' has unsupported specialization '${rawFormSpec}'.`);
+        results.push({
+          success: true,
+          ignored: true,
+          reason: "invalid_form_specialization",
+          message: `Lead ignored: Form '${job.form_id}' has an invalid specialization configuration.`,
         });
         continue;
       }
@@ -576,6 +611,9 @@ Deno.serve(async (req: Request) => {
       if (formDisplayName) metaContext.push(`Form: ${formDisplayName}`);
       metaContext.push(`Form ID: ${job.form_id}`);
       metaContext.push(`Page ID: ${TAHA_PAGE_ID}`);
+      if (formSpecialization) {
+        metaContext.push(`Specialization Pool: ${formSpecialization === "performance_marketing" ? "Performance Marketing" : "Personal Branding"}`);
+      }
       if (job.campaign_name) metaContext.push(`Campaign: ${job.campaign_name}`);
       if (job.campaign_id) metaContext.push(`Campaign ID: ${job.campaign_id}`);
       if (job.ad_name) metaContext.push(`Ad: ${job.ad_name}`);
@@ -603,7 +641,10 @@ Deno.serve(async (req: Request) => {
       }
 
       if (!assignedTo) {
-        const { data: nextSalesId, error: rpcError } = await supabase.rpc("assign_next_salesperson");
+        const rpcArgs = formSpecialization ? { p_specialization: formSpecialization } : undefined;
+        const { data: nextSalesId, error: rpcError } = rpcArgs
+          ? await supabase.rpc("assign_next_salesperson", rpcArgs)
+          : await supabase.rpc("assign_next_salesperson");
         if (rpcError) {
           console.error("Warning: assign_next_salesperson failed:", rpcError.message);
         } else if (nextSalesId) {

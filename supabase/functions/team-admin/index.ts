@@ -61,12 +61,38 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MIN_PASSWORD_LENGTH = 8;
 const TAHA_PAGE_ID = "909333612260598";
 const FORM_ID_REGEX = /^\d{14,18}$/;
+const ALLOWED_SPECIALIZATIONS = ["performance_marketing", "personal_branding"] as const;
+type SalesSpecialization = typeof ALLOWED_SPECIALIZATIONS[number];
+
+function normalizeSpecialization(value: unknown): SalesSpecialization | null | "INVALID" {
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value !== "string") return "INVALID";
+  const clean = value.trim().toLowerCase();
+  if (!clean) return null;
+  return (ALLOWED_SPECIALIZATIONS as readonly string[]).includes(clean)
+    ? (clean as SalesSpecialization)
+    : "INVALID";
+}
+
+function secureCompare(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const enc = new TextEncoder();
+  const aBuf = enc.encode(a);
+  const bBuf = enc.encode(b);
+  if (aBuf.byteLength !== bBuf.byteLength) return false;
+  let diff = 0;
+  for (let i = 0; i < aBuf.byteLength; i++) {
+    diff |= aBuf[i] ^ bBuf[i];
+  }
+  return diff === 0;
+}
 
 interface VerifiedMetaLeadForm {
   id: string;
   name: string;
   meta_form_name: string;
   status: "active" | "inactive";
+  specialization?: SalesSpecialization | null;
   page_id: string;
   verified_page_id: string;
   verified_at: string;
@@ -79,17 +105,31 @@ interface VerifiedMetaLeadForm {
 
 /**
  * Deterministic Canonical JSON stringification for HMAC signing.
- * Strictly ordered keys (ASCII order):
- * id, meta_form_name, status, verified_at, verified_by, verified_page_id
+ * Preserves the legacy 6-key format when specialization is unset, and includes
+ * specialization in strict ASCII key order when mapped:
+ * id, meta_form_name, [specialization], status, verified_at, verified_by, verified_page_id
  */
 function canonicalizeFormPayload(data: {
   id: string;
   meta_form_name: string;
   status: "active" | "inactive";
+  specialization?: string | null;
   verified_at: string;
   verified_by: string;
   verified_page_id: string;
 }): string {
+  const cleanSpec = typeof data.specialization === "string" ? data.specialization.trim().toLowerCase() : "";
+  if (cleanSpec) {
+    return JSON.stringify({
+      id: String(data.id || "").trim(),
+      meta_form_name: String(data.meta_form_name || "").trim(),
+      specialization: cleanSpec,
+      status: data.status,
+      verified_at: String(data.verified_at || "").trim(),
+      verified_by: String(data.verified_by || "").trim(),
+      verified_page_id: String(data.verified_page_id || "").trim(),
+    });
+  }
   return JSON.stringify({
     id: String(data.id || "").trim(),
     meta_form_name: String(data.meta_form_name || "").trim(),
@@ -211,9 +251,15 @@ Deno.serve(async (req: Request) => {
       const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
       const fullName = typeof body.full_name === "string" ? body.full_name.trim() : "";
       const role = typeof body.role === "string" ? body.role : "";
+      const parsedSpec = normalizeSpecialization(body.specialization);
 
       if (!email || !fullName) return errorResponse("Name and email are required.", 400);
       if (!ALLOWED_ROLES.includes(role)) return errorResponse("Invalid role.", 400);
+      if (parsedSpec === "INVALID") return errorResponse("Invalid sales specialization.", 400);
+      if (role !== "sales" && parsedSpec !== null) {
+        return errorResponse("Only sales profiles can be assigned a specialization.", 400);
+      }
+      const specialization = role === "sales" ? parsedSpec : null;
 
       // Check for existing user with this email across all paginated users (fail-closed)
       const emailCheck = await isEmailTaken(supabase, email);
@@ -246,10 +292,10 @@ Deno.serve(async (req: Request) => {
       }
 
       // The handle_new_user trigger created a profile row. Update it with the
-      // admin-chosen role and full name.
+      // admin-chosen role, specialization (for sales only), and full name.
       const { error: profileError } = await supabase
         .from("profiles")
-        .update({ role, full_name: fullName, is_active: true })
+        .update({ role, full_name: fullName, is_active: true, specialization })
         .eq("email", email);
 
       if (profileError) return errorResponse("Account created but profile setup failed. Contact support.", 500);
@@ -289,8 +335,10 @@ Deno.serve(async (req: Request) => {
       if (body.action === "verify_and_register_meta_form") {
         const rawUrl = typeof body.form_url === "string" ? body.form_url.trim() : (typeof body.form_id === "string" ? body.form_id.trim() : "");
         const customName = typeof body.custom_name === "string" ? body.custom_name.trim() : "";
+        const parsedFormSpec = normalizeSpecialization(body.specialization);
 
         if (!rawUrl) return errorResponse("Meta Instant Form URL or Form ID is required.", 400);
+        if (parsedFormSpec === "INVALID") return errorResponse("Invalid sales specialization for Meta form.", 400);
 
         const formId = extractFormId(rawUrl);
         if (!formId || !FORM_ID_REGEX.test(formId)) {
@@ -363,6 +411,7 @@ Deno.serve(async (req: Request) => {
           id: formId,
           meta_form_name: metaFormName,
           status: "active",
+          specialization: parsedFormSpec,
           verified_at: nowIso,
           verified_by: admin.id,
           verified_page_id: TAHA_PAGE_ID,
@@ -405,16 +454,34 @@ Deno.serve(async (req: Request) => {
 
         // Check if form already exists
         const existingIdx = existingForms.findIndex((f) => String(f.id).trim() === formId);
+        const existingSpec = existingIdx >= 0 ? normalizeSpecialization(existingForms[existingIdx].specialization) : null;
+        const resolvedFormSpec = body.specialization !== undefined
+          ? parsedFormSpec
+          : (existingSpec && existingSpec !== "INVALID" ? existingSpec : null);
+
+        const payloadToSignResolved = resolvedFormSpec !== parsedFormSpec
+          ? await computeFormRegistryHmac(canonicalizeFormPayload({
+            id: formId,
+            meta_form_name: metaFormName,
+            status: "active",
+            specialization: resolvedFormSpec,
+            verified_at: nowIso,
+            verified_by: admin.id,
+            verified_page_id: TAHA_PAGE_ID,
+          }), hmacSecret)
+          : verificationSig;
+
         const newRecord: VerifiedMetaLeadForm = {
           id: formId,
           name: displayName,
           meta_form_name: metaFormName,
           status: "active",
+          ...(resolvedFormSpec ? { specialization: resolvedFormSpec } : {}),
           page_id: TAHA_PAGE_ID,
           verified_page_id: TAHA_PAGE_ID,
           verified_at: nowIso,
           verified_by: admin.id,
-          verification_sig: verificationSig,
+          verification_sig: payloadToSignResolved,
           source_url: rawUrl.startsWith("http") ? rawUrl : undefined,
           created_at: existingIdx >= 0 ? existingForms[existingIdx].created_at || nowIso : nowIso,
           updated_at: nowIso,
@@ -517,6 +584,7 @@ Deno.serve(async (req: Request) => {
           id: target.id,
           meta_form_name: target.meta_form_name || target.name,
           status: target.status,
+          specialization: target.specialization ?? null,
           verified_at: target.verified_at,
           verified_by: target.verified_by,
           verified_page_id: target.verified_page_id || TAHA_PAGE_ID,
@@ -534,10 +602,13 @@ Deno.serve(async (req: Request) => {
         const nextVerifiedAt = target.verified_at || nowIso;
         const nextVerifiedBy = admin.id;
         const nextVerifiedPageId = target.verified_page_id || TAHA_PAGE_ID;
+        const nextSpec = normalizeSpecialization(target.specialization);
+        const resolvedSpec = nextSpec && nextSpec !== "INVALID" ? nextSpec : null;
         const payloadToSign = canonicalizeFormPayload({
           id: target.id,
           meta_form_name: nextMetaFormName,
           status: nextStatus,
+          specialization: resolvedSpec,
           verified_at: nextVerifiedAt,
           verified_by: nextVerifiedBy,
           verified_page_id: nextVerifiedPageId,
@@ -548,6 +619,7 @@ Deno.serve(async (req: Request) => {
           ...target,
           meta_form_name: nextMetaFormName,
           status: nextStatus,
+          ...(resolvedSpec ? { specialization: resolvedSpec } : {}),
           page_id: target.page_id || nextVerifiedPageId,
           verified_page_id: nextVerifiedPageId,
           verified_at: nextVerifiedAt,
@@ -623,6 +695,7 @@ Deno.serve(async (req: Request) => {
             id: target.id,
             meta_form_name: target.meta_form_name || target.name,
             status: target.status,
+            specialization: target.specialization ?? null,
             verified_at: target.verified_at,
             verified_by: target.verified_by,
             verified_page_id: target.verified_page_id || TAHA_PAGE_ID,
@@ -711,6 +784,7 @@ Deno.serve(async (req: Request) => {
             id: target.id,
             meta_form_name: target.meta_form_name || target.name,
             status: target.status,
+            specialization: target.specialization ?? null,
             verified_at: target.verified_at,
             verified_by: target.verified_by,
             verified_page_id: target.verified_page_id || TAHA_PAGE_ID,
@@ -729,10 +803,13 @@ Deno.serve(async (req: Request) => {
         const nextVerifiedAt = target.verified_at || nowIso;
         const nextVerifiedBy = admin.id;
         const nextVerifiedPageId = target.verified_page_id || TAHA_PAGE_ID;
+        const nextSpec = normalizeSpecialization(target.specialization);
+        const resolvedSpec = nextSpec && nextSpec !== "INVALID" ? nextSpec : null;
         const payloadToSign = canonicalizeFormPayload({
           id: target.id,
           meta_form_name: nextMetaFormName,
           status: "inactive",
+          specialization: resolvedSpec,
           verified_at: nextVerifiedAt,
           verified_by: nextVerifiedBy,
           verified_page_id: nextVerifiedPageId,
@@ -743,6 +820,7 @@ Deno.serve(async (req: Request) => {
           ...target,
           meta_form_name: nextMetaFormName,
           status: "inactive",
+          ...(resolvedSpec ? { specialization: resolvedSpec } : {}),
           page_id: target.page_id || nextVerifiedPageId,
           verified_page_id: nextVerifiedPageId,
           verified_at: nextVerifiedAt,
@@ -772,6 +850,139 @@ Deno.serve(async (req: Request) => {
         });
       }
 
+      // 5. Assign or update sales specialization pool on a verified Meta form
+      if (body.action === "set_meta_form_specialization") {
+        const formId = typeof body.form_id === "string" ? body.form_id.trim() : "";
+        const nextSpec = normalizeSpecialization(body.specialization);
+
+        if (!formId || !FORM_ID_REGEX.test(formId)) {
+          return errorResponse("Valid Form ID is required.", 400);
+        }
+        if (nextSpec === "INVALID") {
+          return errorResponse("Invalid sales specialization for Meta form.", 400);
+        }
+
+        const hmacSecret = Deno.env.get("META_FORM_REGISTRY_HMAC_SECRET")?.trim();
+        if (!hmacSecret) {
+          return errorResponse(
+            "Cryptographic signing key (META_FORM_REGISTRY_HMAC_SECRET) is not configured in Supabase Secrets. Cannot update form specialization.",
+            500
+          );
+        }
+
+        let settingsRow: any = null;
+        let targetSettingsId = "default";
+        const { data: defaultRow, error: defaultErr } = await supabase
+          .from("agency_settings")
+          .select("id, meta_lead_forms")
+          .eq("id", "default")
+          .maybeSingle();
+
+        if (!defaultErr && defaultRow) {
+          settingsRow = defaultRow;
+          targetSettingsId = defaultRow.id;
+        } else {
+          const { data: fallbackRow, error: fallbackErr } = await supabase
+            .from("agency_settings")
+            .select("id, meta_lead_forms")
+            .order("id", { ascending: true })
+            .limit(1)
+            .maybeSingle();
+          if (fallbackErr) return errorResponse("Failed to read agency settings: " + fallbackErr.message, 500);
+          settingsRow = fallbackRow;
+          if (fallbackRow?.id) targetSettingsId = fallbackRow.id;
+        }
+
+        const existingForms: VerifiedMetaLeadForm[] = Array.isArray(settingsRow?.meta_lead_forms)
+          ? settingsRow.meta_lead_forms
+          : [];
+
+        const targetIdx = existingForms.findIndex((f) => String(f.id).trim() === formId);
+        if (targetIdx === -1) return errorResponse("Form ID not found in registry.", 404);
+
+        const target = existingForms[targetIdx];
+
+        if (!target.verification_sig || typeof target.verification_sig !== "string" || !target.verification_sig.trim()) {
+          return errorResponse(
+            "Cannot assign specialization: Form record is unsigned or missing cryptographic verification. Verify the form with Meta first.",
+            403
+          );
+        }
+
+        const existingCanonical = canonicalizeFormPayload({
+          id: target.id,
+          meta_form_name: target.meta_form_name || target.name,
+          status: target.status,
+          specialization: target.specialization ?? null,
+          verified_at: target.verified_at,
+          verified_by: target.verified_by,
+          verified_page_id: target.verified_page_id || TAHA_PAGE_ID,
+        });
+        const expectedExistingSig = await computeFormRegistryHmac(existingCanonical, hmacSecret);
+        if (!secureCompare(target.verification_sig.trim(), expectedExistingSig)) {
+          return errorResponse(
+            "Cannot assign specialization: Form record failed cryptographic integrity check.",
+            403
+          );
+        }
+
+        const nowIso = new Date().toISOString();
+        const nextMetaFormName = target.meta_form_name || target.name;
+        const nextVerifiedAt = target.verified_at || nowIso;
+        const nextVerifiedBy = admin.id;
+        const nextVerifiedPageId = target.verified_page_id || TAHA_PAGE_ID;
+        const payloadToSign = canonicalizeFormPayload({
+          id: target.id,
+          meta_form_name: nextMetaFormName,
+          status: target.status,
+          specialization: nextSpec,
+          verified_at: nextVerifiedAt,
+          verified_by: nextVerifiedBy,
+          verified_page_id: nextVerifiedPageId,
+        });
+        const newSig = await computeFormRegistryHmac(payloadToSign, hmacSecret);
+
+        const updatedRecord: VerifiedMetaLeadForm = {
+          ...target,
+          meta_form_name: nextMetaFormName,
+          specialization: nextSpec,
+          page_id: target.page_id || nextVerifiedPageId,
+          verified_page_id: nextVerifiedPageId,
+          verified_at: nextVerifiedAt,
+          verified_by: nextVerifiedBy,
+          verification_sig: newSig,
+          updated_at: nowIso,
+        };
+        if (!nextSpec) {
+          delete updatedRecord.specialization;
+        }
+
+        const updatedList = [...existingForms];
+        updatedList[targetIdx] = updatedRecord;
+
+        const { error: updateErr } = await supabase
+          .from("agency_settings")
+          .update({
+            meta_lead_forms: updatedList,
+            updated_at: nowIso,
+            updated_by: admin.id,
+          })
+          .eq("id", targetSettingsId);
+
+        if (updateErr) return errorResponse("Failed to update form specialization: " + updateErr.message, 500);
+
+        const label = nextSpec === "performance_marketing"
+          ? "Performance Marketing"
+          : (nextSpec === "personal_branding" ? "Personal Branding" : "Unassigned (Legacy rotation)");
+
+        return json({
+          success: true,
+          message: `Form '${target.name}' specialization updated to ${label}.`,
+          form: updatedRecord,
+          forms: updatedList,
+        });
+      }
+
       // ==========================================
       // Employee Account Actions (require user_id)
       // ==========================================
@@ -784,7 +995,7 @@ Deno.serve(async (req: Request) => {
       // Fetch the target profile to ensure account exists
       const { data: target, error: fetchErr } = await supabase
         .from("profiles")
-        .select("id, email, full_name, role, is_active")
+        .select("id, email, full_name, role, is_active, specialization")
         .eq("id", userId)
         .maybeSingle();
       if (fetchErr || !target) return errorResponse("Employee not found.", 404);
@@ -858,14 +1069,53 @@ Deno.serve(async (req: Request) => {
         });
       }
 
-      // Update role
+      // Update role (automatically clears sales specialization when moving to a non-sales role)
       if (body.action === "set_role") {
         const newRole = body.role;
         if (!ALLOWED_ROLES.includes(newRole)) return errorResponse("Invalid role.", 400);
+        const parsedSpec = body.specialization !== undefined ? normalizeSpecialization(body.specialization) : undefined;
+        if (parsedSpec === "INVALID") return errorResponse("Invalid sales specialization.", 400);
+        if (newRole !== "sales" && parsedSpec !== undefined && parsedSpec !== null) {
+          return errorResponse("Only sales profiles can be assigned a specialization.", 400);
+        }
+
+        const roleUpdate: { role: string; specialization?: SalesSpecialization | null } = { role: newRole };
+        if (newRole !== "sales") {
+          roleUpdate.specialization = null;
+        } else if (parsedSpec !== undefined) {
+          roleUpdate.specialization = parsedSpec;
+        }
+
         // Never allow promoting to admin through this path
-        const { error } = await supabase.from("profiles").update({ role: newRole }).eq("id", userId);
+        const { error } = await supabase.from("profiles").update(roleUpdate).eq("id", userId);
         if (error) return errorResponse("Could not update the role.", 500);
-        return json({ success: true });
+        return json({
+          success: true,
+          role: newRole,
+          specialization: newRole !== "sales" ? null : (roleUpdate.specialization ?? target.specialization ?? null),
+        });
+      }
+
+      // Update sales specialization (sales role only; affects future assignments only)
+      if (body.action === "set_specialization") {
+        const nextSpec = normalizeSpecialization(body.specialization);
+        if (nextSpec === "INVALID") return errorResponse("Invalid sales specialization.", 400);
+        if (target.role !== "sales" && nextSpec !== null) {
+          return errorResponse("Only sales profiles can be assigned a specialization.", 400);
+        }
+        const finalSpec = target.role === "sales" ? nextSpec : null;
+        const { error } = await supabase.from("profiles").update({ specialization: finalSpec }).eq("id", userId);
+        if (error) return errorResponse("Could not update the specialization.", 500);
+
+        const label = finalSpec === "performance_marketing"
+          ? "Performance Marketing"
+          : (finalSpec === "personal_branding" ? "Personal Branding" : "Unassigned");
+
+        return json({
+          success: true,
+          specialization: finalSpec,
+          message: `Sales specialization for ${target.full_name || target.email} updated to ${label}.`,
+        });
       }
 
       // Toggle active status (accepts both "toggle_active" and "set_active" action aliases)
