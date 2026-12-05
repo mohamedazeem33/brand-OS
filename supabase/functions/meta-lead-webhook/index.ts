@@ -524,12 +524,22 @@ Deno.serve(async (req: Request) => {
         }
       }
 
-      // 4.8 Fetch Actual Lead Details via Meta Graph API v26.0 (if contact info not pre-supplied)
+      // 4.8 Extract pre-supplied field_data first (Make.com / flat payloads), then
+      //     fetch via Meta Graph API v26.0 only if contact info is still missing.
       let leadName = (job.name || "").trim();
       let leadPhone = (job.phone || "").trim();
       let leadEmail = (job.email || "").trim().toLowerCase();
       let leadService = (job.service || "").trim();
       let unmappedFields: string[] = [];
+
+      if (job.field_data) {
+        const extracted = extractFromFieldData(job.field_data);
+        if (!leadName) leadName = extracted.name;
+        if (!leadPhone) leadPhone = extracted.phone;
+        if (!leadEmail && extracted.email) leadEmail = extracted.email.toLowerCase();
+        if (!leadService && extracted.service) leadService = extracted.service;
+        if (extracted.unmapped.length > 0) unmappedFields = extracted.unmapped;
+      }
 
       if ((!leadName || !leadPhone) && job.leadgen_id) {
         if (!metaPageToken) {
@@ -553,13 +563,6 @@ Deno.serve(async (req: Request) => {
         }
 
         const extracted = extractFromFieldData(graphData.field_data);
-        if (!leadName) leadName = extracted.name;
-        if (!leadPhone) leadPhone = extracted.phone;
-        if (!leadEmail && extracted.email) leadEmail = extracted.email.toLowerCase();
-        if (!leadService && extracted.service) leadService = extracted.service;
-        if (extracted.unmapped.length > 0) unmappedFields = extracted.unmapped;
-      } else if (job.field_data) {
-        const extracted = extractFromFieldData(job.field_data);
         if (!leadName) leadName = extracted.name;
         if (!leadPhone) leadPhone = extracted.phone;
         if (!leadEmail && extracted.email) leadEmail = extracted.email.toLowerCase();
