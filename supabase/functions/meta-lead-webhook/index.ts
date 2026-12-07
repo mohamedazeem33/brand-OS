@@ -134,6 +134,15 @@ interface MetaFieldData {
 
 type SupportedFieldContainer = MetaFieldData[] | Record<string, unknown> | string;
 
+function normalizeLeadName(value: string): string {
+  return value.normalize("NFKC").trim().toLocaleLowerCase().replace(/\s+/g, " ");
+}
+
+function normalizeLeadPhone(value: string): string {
+  const digits = value.replace(/\D/g, "");
+  return digits.length === 12 && digits.startsWith("91") ? digits.slice(2) : digits;
+}
+
 const STANDARD_SERVICE_KEYS = new Set([
   "service",
   "service_interest",
@@ -798,6 +807,108 @@ Deno.serve(async (req: Request) => {
       }
       const compiledNotes = notesParts.join("\n");
 
+      // 4.85 Conservative enrichment for a manually entered lead (PR #5).
+      // Only consider an exact normalized full-name + normalized phone match
+      // with exactly one active manual candidate. Never merge on phone alone.
+      if (job.leadgen_id) {
+        const { data: manualCandidates, error: candidateLookupError } = await supabase
+          .from("leads")
+          .select("id, name, phone, email, service, notes, meta_lead_id, deleted_at")
+          .is("meta_lead_id", null)
+          .is("deleted_at", null);
+
+        if (candidateLookupError) {
+          console.error("Error checking manual lead candidates:", candidateLookupError.message);
+          return errorResponse("Could not safely check for an existing manual lead. Please retry.", 500);
+        }
+
+        const matchingManualLeads = (manualCandidates || []).filter((candidate: any) =>
+          normalizeLeadName(candidate.name) === normalizeLeadName(leadName) &&
+          normalizeLeadPhone(candidate.phone) === normalizeLeadPhone(leadPhone)
+        );
+
+        if (matchingManualLeads.length === 1) {
+          const manualLead = matchingManualLeads[0];
+          const enrichedNotes = [manualLead.notes?.trim(), compiledNotes]
+            .filter((part: string | undefined) => Boolean(part))
+            .join("\n\n");
+
+          const updatePayload: Record<string, unknown> = {
+            meta_lead_id: job.leadgen_id,
+            source: "Meta Ads",
+            notes: enrichedNotes,
+          };
+          if (!manualLead.email && leadEmail) updatePayload.email = leadEmail;
+          if ((!manualLead.service || manualLead.service === "Not specified") && leadService !== "Not specified") {
+            updatePayload.service = leadService;
+          }
+
+          const { data: enrichedLead, error: enrichError } = await supabase
+            .from("leads")
+            .update(updatePayload)
+            .eq("id", manualLead.id)
+            .is("meta_lead_id", null)
+            .is("deleted_at", null)
+            .select()
+            .maybeSingle();
+
+          if (enrichError) {
+            if (enrichError.code === "23505") {
+              const { data: concurrentDuplicate } = await supabase
+                .from("leads")
+                .select("id, name, phone, email, source, service, status, assigned_to, meta_lead_id, created_at")
+                .eq("meta_lead_id", job.leadgen_id)
+                .maybeSingle();
+              results.push({
+                success: true,
+                duplicate: true,
+                message: "This Meta lead was already processed by a concurrent request.",
+                lead: concurrentDuplicate,
+              });
+              continue;
+            }
+            console.error("Error enriching manual lead:", enrichError.message);
+            return errorResponse("Could not safely enrich the existing manual lead.", 500);
+          }
+
+          if (enrichedLead) {
+            results.push({
+              success: true,
+              duplicate: false,
+              enriched: true,
+              message: "Matched one manual lead by exact phone and full name; Meta details were added without changing its sales workflow.",
+              lead: enrichedLead,
+            });
+            continue;
+          }
+
+          // Another webhook may have linked this manual row after our lookup.
+          // Never fall through to insert a second lead when the conditional update
+          // affects zero rows; re-check the Meta ID and fail safely if unresolved.
+          const { data: linkedLead, error: linkedLookupError } = await supabase
+            .from("leads")
+            .select("id, name, phone, email, source, service, status, assigned_to, meta_lead_id, created_at")
+            .eq("meta_lead_id", job.leadgen_id)
+            .maybeSingle();
+          if (linkedLookupError) {
+            console.error("Error checking concurrent Meta lead link:", linkedLookupError.message);
+            return errorResponse("Could not confirm whether this Meta lead was already processed. Please retry.", 500);
+          }
+          if (linkedLead) {
+            results.push({
+              success: true,
+              duplicate: true,
+              message: "This Meta lead was already linked by a concurrent request.",
+              lead: linkedLead,
+            });
+            continue;
+          }
+          return errorResponse("The matching manual lead changed during import. Please retry this Meta lead.", 409);
+        } else if (matchingManualLeads.length > 1) {
+          console.warn("[meta-lead-webhook] Multiple exact manual matches found; creating a separate Meta lead instead of merging.");
+        }
+      }
+
       // 4.9 Salesperson Round-Robin Assignment
       let assignedTo: string | null = null;
       if (job.assigned_to && typeof job.assigned_to === "string") {
@@ -901,7 +1012,7 @@ Deno.serve(async (req: Request) => {
 
     if (results.length === 1) {
       const single = results[0];
-      const status = single.success ? (single.duplicate || single.ignored ? 200 : 201) : 400;
+      const status = single.success ? (single.duplicate || single.ignored || single.enriched ? 200 : 201) : 400;
       return json(single, status);
     }
 
