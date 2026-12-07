@@ -123,43 +123,182 @@ async function computeHmacSha256(
 }
 
 interface MetaFieldData {
-  name: string;
-  values?: string[];
+  name?: string;
+  label?: string;
+  question?: string;
+  field_name?: string;
+  values?: unknown[];
+  value?: unknown;
 }
 
-function extractFromFieldData(fieldData?: MetaFieldData[]) {
-  if (!Array.isArray(fieldData)) return { name: "", phone: "", email: "", service: "", unmapped: [] as string[] };
+type SupportedFieldContainer = MetaFieldData[] | Record<string, unknown> | string;
 
+const STANDARD_SERVICE_KEYS = new Set([
+  "service",
+  "service_interest",
+  "interested_service",
+  "service_name",
+  "package",
+  "interested_in",
+]);
+
+function isGenericServicePlaceholder(value?: string | null): boolean {
+  if (!value || typeof value !== "string") return true;
+  const clean = value.trim().toLowerCase();
+  return !clean || clean === "meta form lead" || clean === "meta lead" || clean === "not specified";
+}
+
+function formatFieldValues(raw: unknown): string {
+  if (raw === null || raw === undefined) return "";
+  if (Array.isArray(raw)) {
+    return raw
+      .map((item) => {
+        if (item === null || item === undefined) return "";
+        if (typeof item === "string" || typeof item === "number" || typeof item === "boolean") {
+          return String(item).trim();
+        }
+        return "";
+      })
+      .filter(Boolean)
+      .join(", ");
+  }
+  if (typeof raw === "string" || typeof raw === "number" || typeof raw === "boolean") {
+    return String(raw).trim();
+  }
+  if (typeof raw === "object") {
+    const obj = raw as Record<string, unknown>;
+    if (obj.values !== undefined) return formatFieldValues(obj.values);
+    if (obj.value !== undefined) return formatFieldValues(obj.value);
+  }
+  return "";
+}
+
+function parseFieldContainer(container: unknown, allowJsonString = true): Array<{ label: string; value: string }> {
+  if (container === null || container === undefined) return [];
+
+  if (typeof container === "string") {
+    if (!allowJsonString) return [];
+    const trimmed = container.trim();
+    if (!trimmed.startsWith("[") && !trimmed.startsWith("{")) return [];
+    try {
+      const parsed = JSON.parse(trimmed);
+      return parseFieldContainer(parsed, false);
+    } catch {
+      return [];
+    }
+  }
+
+  const entries: Array<{ label: string; value: string }> = [];
+
+  if (Array.isArray(container)) {
+    for (const item of container) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const obj = item as MetaFieldData;
+      const rawLabel = [obj.label, obj.question, obj.name, obj.field_name].find(
+        (candidate): candidate is string => typeof candidate === "string" && candidate.trim().length > 0,
+      );
+      if (!rawLabel) continue;
+      const label = rawLabel.trim();
+
+      const value = formatFieldValues(obj.values) || formatFieldValues(obj.value);
+      if (!value) continue;
+
+      entries.push({ label, value });
+    }
+    return entries;
+  }
+
+  if (typeof container === "object") {
+    for (const [rawKey, rawVal] of Object.entries(container as Record<string, unknown>)) {
+      const label = rawKey.trim();
+      if (!label) continue;
+      const value = formatFieldValues(rawVal);
+      if (!value) continue;
+      entries.push({ label, value });
+    }
+  }
+
+  return entries;
+}
+
+function extractFromFieldContainers(containers: Array<unknown>) {
   let name = "";
+  let firstName = "";
+  let lastName = "";
   let phone = "";
   let email = "";
   let service = "";
   const unmapped: string[] = [];
+  const seenUnmapped = new Set<string>();
 
-  for (const item of fieldData) {
-    if (!item || !item.name) continue;
-    const key = item.name.toLowerCase().trim();
-    const val = Array.isArray(item.values) && item.values.length > 0 ? item.values[0].trim() : "";
-    if (!val) continue;
+  for (const container of containers) {
+    const entries = parseFieldContainer(container);
+    for (const { label, value } of entries) {
+      const key = label.toLowerCase().replace(/[\s-]+/g, "_");
 
-    if (["full_name", "name"].includes(key)) {
-      name = val;
-    } else if (key === "first_name") {
-      name = name ? `${val} ${name}`.trim() : val;
-    } else if (key === "last_name") {
-      name = name ? `${name} ${val}`.trim() : val;
-    } else if (["phone_number", "phone", "mobile_number", "mobile", "contact_number"].includes(key)) {
-      phone = val;
-    } else if (["email", "email_address"].includes(key)) {
-      email = val;
-    } else if (["service", "service_interest", "package", "interested_in"].includes(key) || key.includes("service")) {
-      service = val;
-    } else {
-      unmapped.push(`${item.name}: ${val}`);
+      if (["full_name", "name"].includes(key)) {
+        if (!name) name = value;
+      } else if (key === "first_name") {
+        if (!firstName) firstName = value;
+      } else if (key === "last_name") {
+        if (!lastName) lastName = value;
+      } else if (["phone_number", "phone", "mobile_number", "mobile", "contact_number"].includes(key)) {
+        if (!phone) phone = value;
+      } else if (["email", "email_address"].includes(key)) {
+        if (!email) email = value;
+      } else if (STANDARD_SERVICE_KEYS.has(key)) {
+        if (!isGenericServicePlaceholder(value)) {
+          if (!service) {
+            service = value;
+          } else {
+            const dedupeKey = `${label.toLowerCase()}::${value.toLowerCase()}`;
+            if (!seenUnmapped.has(dedupeKey)) {
+              seenUnmapped.add(dedupeKey);
+              unmapped.push(`${label}: ${value}`);
+            }
+          }
+        }
+      } else {
+        const dedupeKey = `${label.toLowerCase()}::${value.toLowerCase()}`;
+        if (!seenUnmapped.has(dedupeKey)) {
+          seenUnmapped.add(dedupeKey);
+          unmapped.push(`${label}: ${value}`);
+        }
+      }
     }
   }
 
+  if (!name && (firstName || lastName)) {
+    name = [firstName, lastName].filter(Boolean).join(" ").trim();
+  }
+
   return { name, phone, email, service, unmapped };
+}
+
+function resolveLeadService(
+  explicitService: string,
+  extractedService: string,
+  formSpecialization: SalesSpecialization | null,
+  matchedForm: { name?: string; meta_form_name?: string } | null,
+  jobFormName?: string,
+): string {
+  if (!isGenericServicePlaceholder(explicitService)) {
+    return explicitService.trim();
+  }
+  if (!isGenericServicePlaceholder(extractedService)) {
+    return extractedService.trim();
+  }
+  if (formSpecialization === "performance_marketing") {
+    return "Performance Marketing";
+  }
+  if (formSpecialization === "personal_branding") {
+    return "Personal Branding";
+  }
+  const formLabel = String(matchedForm?.name || matchedForm?.meta_form_name || jobFormName || "").trim();
+  if (!isGenericServicePlaceholder(formLabel)) {
+    return formLabel;
+  }
+  return "Not specified";
 }
 
 interface NormalizedLeadJob {
@@ -170,8 +309,10 @@ interface NormalizedLeadJob {
   ad_id?: string;
   adgroup_id?: string;
   campaign_id?: string;
-  // Pre-supplied fields (e.g. from internal tests or flat payloads)
-  field_data?: MetaFieldData[];
+  // Supported field containers (never blindly reading arbitrary top-level keys)
+  field_data?: SupportedFieldContainer;
+  custom_fields?: SupportedFieldContainer;
+  answers?: SupportedFieldContainer;
   name?: string;
   phone?: string;
   email?: string;
@@ -317,7 +458,7 @@ Deno.serve(async (req: Request) => {
         }
       }
     } else {
-      // Case B: Direct / Flat payload format
+      // Case B: Direct / Flat payload format (explicit allowlist + supported containers only)
       const rawMetaId = payload.meta_lead_id ?? payload.leadgen_id ?? payload.lead_id ?? payload.id ?? null;
       leadJobs.push({
         leadgen_id: rawMetaId !== null && rawMetaId !== undefined ? String(rawMetaId).trim() : null,
@@ -325,10 +466,12 @@ Deno.serve(async (req: Request) => {
         page_id: (payload.page_id ?? payload.pageId ?? "").toString().trim(),
         created_time: payload.received_at || payload.created_time || payload.timestamp,
         field_data: payload.field_data,
+        custom_fields: payload.custom_fields,
+        answers: payload.answers,
         name: payload.name || payload.full_name || (payload.first_name ? `${payload.first_name} ${payload.last_name || ""}`.trim() : ""),
         phone: payload.phone || payload.phone_number || payload.mobile || payload.contact_number,
-        email: payload.email,
-        service: payload.service || payload.service_interest || payload.service_name || payload.package,
+        email: payload.email || payload.email_address,
+        service: payload.service || payload.service_interest || payload.interested_service || payload.service_name || payload.package,
         source: payload.source,
         notes: payload.notes,
         form_name: payload.form_name,
@@ -529,16 +672,28 @@ Deno.serve(async (req: Request) => {
       let leadName = (job.name || "").trim();
       let leadPhone = (job.phone || "").trim();
       let leadEmail = (job.email || "").trim().toLowerCase();
-      let leadService = (job.service || "").trim();
-      let unmappedFields: string[] = [];
+      const explicitService = (job.service || "").trim();
+      let extractedService = "";
+      const unmappedFields: string[] = [];
+      const seenUnmapped = new Set<string>();
 
-      if (job.field_data) {
-        const extracted = extractFromFieldData(job.field_data);
+      const appendUnmapped = (entries: string[]) => {
+        for (const entry of entries) {
+          const dedupeKey = entry.toLowerCase();
+          if (!seenUnmapped.has(dedupeKey)) {
+            seenUnmapped.add(dedupeKey);
+            unmappedFields.push(entry);
+          }
+        }
+      };
+
+      if (job.field_data !== undefined || job.custom_fields !== undefined || job.answers !== undefined) {
+        const extracted = extractFromFieldContainers([job.field_data, job.custom_fields, job.answers]);
         if (!leadName) leadName = extracted.name;
         if (!leadPhone) leadPhone = extracted.phone;
         if (!leadEmail && extracted.email) leadEmail = extracted.email.toLowerCase();
-        if (!leadService && extracted.service) leadService = extracted.service;
-        if (extracted.unmapped.length > 0) unmappedFields = extracted.unmapped;
+        if (!extractedService && extracted.service) extractedService = extracted.service;
+        appendUnmapped(extracted.unmapped);
       }
 
       if ((!leadName || !leadPhone) && job.leadgen_id) {
@@ -562,12 +717,12 @@ Deno.serve(async (req: Request) => {
           return errorResponse("Failed to connect to Meta Graph API.", 502);
         }
 
-        const extracted = extractFromFieldData(graphData.field_data);
+        const extracted = extractFromFieldContainers([graphData.field_data]);
         if (!leadName) leadName = extracted.name;
         if (!leadPhone) leadPhone = extracted.phone;
         if (!leadEmail && extracted.email) leadEmail = extracted.email.toLowerCase();
-        if (!leadService && extracted.service) leadService = extracted.service;
-        if (extracted.unmapped.length > 0) unmappedFields = extracted.unmapped;
+        if (!extractedService && extracted.service) extractedService = extracted.service;
+        appendUnmapped(extracted.unmapped);
       }
 
       if (!leadName) {
@@ -583,9 +738,13 @@ Deno.serve(async (req: Request) => {
         continue;
       }
 
-      if (!leadService) {
-        leadService = "Not specified";
-      }
+      const leadService = resolveLeadService(
+        explicitService,
+        extractedService,
+        formSpecialization,
+        matchedForm,
+        job.form_name,
+      );
 
       const ALLOWED_SOURCES = ["Meta Ads", "Referral", "Phone Call", "Other"] as const;
       let leadSource: "Meta Ads" | "Referral" | "Phone Call" | "Other" = "Meta Ads";
@@ -609,8 +768,14 @@ Deno.serve(async (req: Request) => {
         notesParts.push(job.notes.trim());
       }
 
+      if (unmappedFields.length > 0) {
+        if (notesParts.length > 0) notesParts.push("");
+        notesParts.push("--- Form Responses ---");
+        notesParts.push(...unmappedFields);
+      }
+
       const metaContext: string[] = [];
-      const formDisplayName = matchedForm.name || job.form_name;
+      const formDisplayName = matchedForm.name || matchedForm.meta_form_name || job.form_name;
       if (formDisplayName) metaContext.push(`Form: ${formDisplayName}`);
       metaContext.push(`Form ID: ${job.form_id}`);
       metaContext.push(`Page ID: ${TAHA_PAGE_ID}`);
@@ -622,7 +787,6 @@ Deno.serve(async (req: Request) => {
       if (job.ad_name) metaContext.push(`Ad: ${job.ad_name}`);
       if (job.ad_id) metaContext.push(`Ad ID: ${job.ad_id}`);
       if (job.adgroup_id) metaContext.push(`Adset ID: ${job.adgroup_id}`);
-      if (unmappedFields.length > 0) metaContext.push(...unmappedFields);
 
       if (metaContext.length > 0) {
         if (notesParts.length > 0) notesParts.push("");

@@ -1,6 +1,12 @@
 // Test suite for meta-lead-webhook authentication and payload logic
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, "..");
 
 /**
  * Constant-time string comparison to prevent timing attacks.
@@ -92,39 +98,158 @@ function authenticatePostRequest(headers, rawBody, env) {
   return { status: 401, error: "Unauthorized. Missing or invalid webhook authentication." };
 }
 
-function extractFromFieldData(fieldData) {
-  if (!Array.isArray(fieldData)) return { name: "", phone: "", email: "", service: "", unmapped: [] };
+const STANDARD_SERVICE_KEYS = new Set([
+  "service",
+  "service_interest",
+  "interested_service",
+  "service_name",
+  "package",
+  "interested_in",
+]);
 
+function isGenericServicePlaceholder(value) {
+  if (!value || typeof value !== "string") return true;
+  const clean = value.trim().toLowerCase();
+  return !clean || clean === "meta form lead" || clean === "meta lead" || clean === "not specified";
+}
+
+function formatFieldValues(raw) {
+  if (raw === null || raw === undefined) return "";
+  if (Array.isArray(raw)) {
+    return raw
+      .map((item) => {
+        if (item === null || item === undefined) return "";
+        if (typeof item === "string" || typeof item === "number" || typeof item === "boolean") {
+          return String(item).trim();
+        }
+        return "";
+      })
+      .filter(Boolean)
+      .join(", ");
+  }
+  if (typeof raw === "string" || typeof raw === "number" || typeof raw === "boolean") {
+    return String(raw).trim();
+  }
+  if (typeof raw === "object") {
+    if (raw.values !== undefined) return formatFieldValues(raw.values);
+    if (raw.value !== undefined) return formatFieldValues(raw.value);
+  }
+  return "";
+}
+
+function parseFieldContainer(container, allowJsonString = true) {
+  if (container === null || container === undefined) return [];
+  if (typeof container === "string") {
+    if (!allowJsonString) return [];
+    const trimmed = container.trim();
+    if (!trimmed.startsWith("[") && !trimmed.startsWith("{")) return [];
+    try {
+      return parseFieldContainer(JSON.parse(trimmed), false);
+    } catch {
+      return [];
+    }
+  }
+  const entries = [];
+  if (Array.isArray(container)) {
+    for (const item of container) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const rawLabel = [item.label, item.question, item.name, item.field_name].find(
+        (candidate) => typeof candidate === "string" && candidate.trim().length > 0,
+      );
+      if (!rawLabel) continue;
+      const label = rawLabel.trim();
+      const value = formatFieldValues(item.values) || formatFieldValues(item.value);
+      if (!value) continue;
+      entries.push({ label, value });
+    }
+    return entries;
+  }
+  if (typeof container === "object") {
+    for (const [rawKey, rawVal] of Object.entries(container)) {
+      const label = rawKey.trim();
+      if (!label) continue;
+      const value = formatFieldValues(rawVal);
+      if (!value) continue;
+      entries.push({ label, value });
+    }
+  }
+  return entries;
+}
+
+function extractFromFieldContainers(containers) {
   let name = "";
+  let firstName = "";
+  let lastName = "";
   let phone = "";
   let email = "";
   let service = "";
   const unmapped = [];
+  const seenUnmapped = new Set();
 
-  for (const item of fieldData) {
-    if (!item || !item.name) continue;
-    const key = item.name.toLowerCase().trim();
-    const val = Array.isArray(item.values) && item.values.length > 0 ? item.values[0].trim() : "";
-    if (!val) continue;
-
-    if (["full_name", "name"].includes(key)) {
-      name = val;
-    } else if (key === "first_name") {
-      name = name ? `${val} ${name}`.trim() : val;
-    } else if (key === "last_name") {
-      name = name ? `${name} ${val}`.trim() : val;
-    } else if (["phone_number", "phone", "mobile_number", "mobile", "contact_number"].includes(key)) {
-      phone = val;
-    } else if (["email", "email_address"].includes(key)) {
-      email = val;
-    } else if (["service", "service_interest", "package", "interested_in"].includes(key) || key.includes("service")) {
-      service = val;
-    } else {
-      unmapped.push(`${item.name}: ${val}`);
+  for (const container of containers) {
+    for (const { label, value } of parseFieldContainer(container)) {
+      const key = label.toLowerCase().replace(/[\s-]+/g, "_");
+      if (["full_name", "name"].includes(key)) {
+        if (!name) name = value;
+      } else if (key === "first_name") {
+        if (!firstName) firstName = value;
+      } else if (key === "last_name") {
+        if (!lastName) lastName = value;
+      } else if (["phone_number", "phone", "mobile_number", "mobile", "contact_number"].includes(key)) {
+        if (!phone) phone = value;
+      } else if (["email", "email_address"].includes(key)) {
+        if (!email) email = value;
+      } else if (STANDARD_SERVICE_KEYS.has(key)) {
+        if (!isGenericServicePlaceholder(value)) {
+          if (!service) {
+            service = value;
+          } else {
+            const dedupeKey = `${label.toLowerCase()}::${value.toLowerCase()}`;
+            if (!seenUnmapped.has(dedupeKey)) {
+              seenUnmapped.add(dedupeKey);
+              unmapped.push(`${label}: ${value}`);
+            }
+          }
+        }
+      } else {
+        const dedupeKey = `${label.toLowerCase()}::${value.toLowerCase()}`;
+        if (!seenUnmapped.has(dedupeKey)) {
+          seenUnmapped.add(dedupeKey);
+          unmapped.push(`${label}: ${value}`);
+        }
+      }
     }
   }
 
+  if (!name && (firstName || lastName)) {
+    name = [firstName, lastName].filter(Boolean).join(" ").trim();
+  }
+
   return { name, phone, email, service, unmapped };
+}
+
+function extractFromFieldData(fieldData) {
+  return extractFromFieldContainers([fieldData]);
+}
+
+function resolveLeadService(explicitService, extractedService, formSpecialization, matchedForm, jobFormName) {
+  if (!isGenericServicePlaceholder(explicitService)) {
+    return explicitService.trim();
+  }
+  if (!isGenericServicePlaceholder(extractedService)) {
+    return extractedService.trim();
+  }
+  if (formSpecialization === "performance_marketing") {
+    return "Performance Marketing";
+  }
+  if (formSpecialization === "personal_branding") {
+    return "Personal Branding";
+  }
+  const formLabel = String(matchedForm?.name || matchedForm?.meta_form_name || jobFormName || "").trim();
+  if (!isGenericServicePlaceholder(formLabel)) {
+    return formLabel;
+  }
+  return "Not specified";
 }
 
 function unpackMetaWebhookPayload(payload) {
@@ -157,10 +282,12 @@ function unpackMetaWebhookPayload(payload) {
       page_id: (payload.page_id ?? payload.pageId ?? "").toString().trim(),
       created_time: payload.received_at || payload.created_time || payload.timestamp,
       field_data: payload.field_data,
+      custom_fields: payload.custom_fields,
+      answers: payload.answers,
       name: payload.name || payload.full_name || (payload.first_name ? `${payload.first_name} ${payload.last_name || ""}`.trim() : ""),
       phone: payload.phone || payload.phone_number || payload.mobile || payload.contact_number,
-      email: payload.email,
-      service: payload.service || payload.service_interest || payload.service_name || payload.package,
+      email: payload.email || payload.email_address,
+      service: payload.service || payload.service_interest || payload.interested_service || payload.service_name || payload.package,
     });
   }
 
@@ -636,4 +763,148 @@ console.log("PASS 13: Meta webhook retry idempotency (HTTP 200 stops Meta retrie
 }
 console.log("PASS 14: Zero PII and secret leakage in logging verification");
 
-console.log("\nALL DIRECT META WEBHOOK TESTS PASSED SUCCESSFULLY (14/14).\n");
+// 15. Universal field_data array: original labels, multi-select values, and non-swallowing service questions
+{
+  const fieldData = [
+    { name: "full_name", values: ["Ananya Nair"] },
+    { name: "phone_number", values: ["+919995001122"] },
+    { name: "email", values: ["ananya@example.com"] },
+    { name: "Investment readiness (₹40,000+)", values: ["Yes, ready"] },
+    { name: "Expected starting timeline", values: ["Within 2 weeks"] },
+    { name: "Industry", values: ["Healthcare", "Aesthetics"] },
+    { name: "What service are you currently using?", values: ["In-house freelancer"] },
+    { name: "City", values: ["Kochi"] },
+  ];
+  const extracted = extractFromFieldContainers([fieldData]);
+  assert.equal(extracted.name, "Ananya Nair");
+  assert.equal(extracted.phone, "+919995001122");
+  assert.equal(extracted.email, "ananya@example.com");
+  assert.equal(extracted.service, "", "Custom question containing 'service' must not be swallowed into service column");
+  assert.deepEqual(extracted.unmapped, [
+    "Investment readiness (₹40,000+): Yes, ready",
+    "Expected starting timeline: Within 2 weeks",
+    "Industry: Healthcare, Aesthetics",
+    "What service are you currently using?: In-house freelancer",
+    "City: Kochi",
+  ]);
+}
+console.log("PASS 15: Universal field_data preserves original labels, multi-select values, and custom service questions");
+
+// 16. Supported custom_fields & answers containers (object maps, JSON strings, deduplication)
+{
+  const extracted = extractFromFieldContainers([
+    JSON.stringify([
+      { label: "Full Name", values: ["Rohan Menon"] },
+      { label: "Phone Number", values: ["+919847001234"] },
+      { label: "   ", name: "City", values: [], value: "Calicut" },
+    ]),
+    {
+      "Investment readiness (₹40,000+)": "Yes",
+      "Target Channels": ["Instagram", "YouTube"],
+      City: "Calicut", // duplicate of field_data entry — must dedupe
+      EmptyField: "   ",
+      NullField: null,
+      NestedJunk: { foo: "bar" },
+    },
+    {
+      "Expected starting timeline": { values: ["Immediately"] },
+    },
+  ]);
+
+  assert.equal(extracted.name, "Rohan Menon");
+  assert.equal(extracted.phone, "+919847001234");
+  assert.deepEqual(extracted.unmapped, [
+    "City: Calicut",
+    "Investment readiness (₹40,000+): Yes",
+    "Target Channels: Instagram, YouTube",
+    "Expected starting timeline: Immediately",
+  ]);
+}
+console.log("PASS 16: custom_fields & answers containers (maps, JSON strings, dedupe, junk filtering)");
+
+// 17. Safeguard: unknown top-level payload keys are never persisted
+{
+  const flatPayload = {
+    meta_lead_id: "998877665544",
+    form_id: "1742662310804161",
+    page_id: "909333612260598",
+    name: "Kiran Das",
+    phone: "+919895112233",
+    service: "Meta Form Lead",
+    custom_fields: {
+      City: "Kochi",
+    },
+    // Arbitrary unknown top-level keys that MUST be ignored
+    debug_token: "secret-debug-123",
+    make_scenario_execution_id: "exec-999",
+    arbitrary_top_level_field: "should-never-appear-in-notes",
+  };
+
+  const jobs = unpackMetaWebhookPayload(flatPayload);
+  assert.equal(jobs.length, 1);
+  const job = jobs[0];
+  assert.equal("debug_token" in job, false);
+  assert.equal("make_scenario_execution_id" in job, false);
+  assert.equal("arbitrary_top_level_field" in job, false);
+
+  const extracted = extractFromFieldContainers([job.field_data, job.custom_fields, job.answers]);
+  assert.deepEqual(extracted.unmapped, ["City: Kochi"]);
+}
+console.log("PASS 17: Safeguard verified — unknown top-level payload keys are never persisted");
+
+// 18. Meaningful form-specific service fallback instead of 'Meta Form Lead'
+{
+  assert.equal(
+    resolveLeadService("Meta Form Lead", "", "performance_marketing", { name: "RAP - Form - Sales Anu" }, undefined),
+    "Performance Marketing",
+    "Generic 'Meta Form Lead' should resolve to specialization label when form is specialized"
+  );
+  assert.equal(
+    resolveLeadService("Meta Form Lead", "", "personal_branding", { name: "PB - Founder Form" }, undefined),
+    "Personal Branding"
+  );
+  assert.equal(
+    resolveLeadService("Meta Form Lead", "", null, { name: "Taha Media - Client" }, undefined),
+    "Taha Media - Client",
+    "Unspecialized form should fall back to registered form name"
+  );
+  assert.equal(
+    resolveLeadService("", "", null, {}, "Summer Campaign Form"),
+    "Summer Campaign Form",
+    "Should fall back to payload form_name when registry name is absent"
+  );
+  assert.equal(
+    resolveLeadService("Meta Form Lead", "Video Editing Retainer", "performance_marketing", { name: "RAP" }, undefined),
+    "Video Editing Retainer",
+    "Explicit service extracted from form answers overrides generic placeholder"
+  );
+  assert.equal(
+    resolveLeadService("Website Redesign", "Video Editing Retainer", "performance_marketing", { name: "RAP" }, undefined),
+    "Website Redesign",
+    "Explicit non-generic top-level service is preserved"
+  );
+  assert.equal(
+    resolveLeadService("Meta Form Lead", "", null, {}, ""),
+    "Not specified",
+    "Falls back to 'Not specified' only when no form-specific label exists"
+  );
+}
+console.log("PASS 18: Form-specific service resolution replaces generic 'Meta Form Lead' placeholder");
+
+// 19. Source invariants on supabase/functions/meta-lead-webhook/index.ts
+{
+  const webhookSrc = fs.readFileSync(
+    path.join(repoRoot, "supabase/functions/meta-lead-webhook/index.ts"),
+    "utf8",
+  );
+  assert.match(webhookSrc, /function extractFromFieldContainers\(/, "Webhook defines extractFromFieldContainers");
+  assert.match(webhookSrc, /function resolveLeadService\(/, "Webhook defines resolveLeadService");
+  assert.match(webhookSrc, /custom_fields:\s*payload\.custom_fields/, "Webhook reads supported custom_fields container");
+  assert.match(webhookSrc, /answers:\s*payload\.answers/, "Webhook reads supported answers container");
+  assert.match(webhookSrc, /--- Form Responses ---/, "Webhook formats custom answers under Form Responses section");
+  assert.doesNotMatch(webhookSrc, /key\.includes\("service"\)/, "Webhook must not swallow arbitrary custom questions containing 'service'");
+  assert.doesNotMatch(webhookSrc, /Object\.entries\(payload\)/, "Webhook must never iterate arbitrary top-level payload keys");
+}
+console.log("PASS 19: Source invariants verified on supabase/functions/meta-lead-webhook/index.ts");
+
+console.log("\nALL DIRECT META WEBHOOK TESTS PASSED SUCCESSFULLY (19/19).\n");
