@@ -63,6 +63,7 @@ function adminClient() {
 const TAHA_PAGE_ID = "909333612260598";
 const FORM_ID_REGEX = /^\d{14,18}$/;
 const ALLOWED_SPECIALIZATIONS = ["performance_marketing", "personal_branding"] as const;
+type SalesSpecialization = typeof ALLOWED_SPECIALIZATIONS[number];
 
 /**
  * Deterministic Canonical JSON stringification for Form Registry HMAC.
@@ -631,8 +632,10 @@ Deno.serve(async (req: Request) => {
       const rawFormSpec = typeof matchedForm.specialization === "string"
         ? matchedForm.specialization.trim().toLowerCase()
         : "";
-      const formSpecialization = rawFormSpec
-        ? ((ALLOWED_SPECIALIZATIONS as readonly string[]).includes(rawFormSpec) ? rawFormSpec : "INVALID")
+      const formSpecialization: SalesSpecialization | null | "INVALID" = rawFormSpec
+        ? ((ALLOWED_SPECIALIZATIONS as readonly string[]).includes(rawFormSpec)
+          ? (rawFormSpec as SalesSpecialization)
+          : "INVALID")
         : null;
 
       if (formSpecialization === "INVALID") {
