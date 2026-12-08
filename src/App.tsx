@@ -174,14 +174,152 @@ const navItems: { id: Page; label: string; icon: typeof LayoutDashboard; adminOn
 
 function friendlyError() { return 'Something went wrong. Please try again.'; }
 
+// Frontend duplicate warning uses a 7-day default window (webhook supports MANUAL_ENRICH_WINDOW_DAYS, defaulting to 7).
+const DEFAULT_MANUAL_ENRICH_WINDOW_DAYS = 7;
+const MIN_STANDARD_PHONE_DIGITS = 10;
+const MIN_EXPLICIT_INTL_PHONE_DIGITS = 8;
+const MAX_E164_PHONE_DIGITS = 15;
+const TERMINAL_LEAD_STATUSES = new Set(['converted', 'lost', 'unqualified']);
+
+type CanonicalService =
+  | { kind: 'performance_marketing' }
+  | { kind: 'personal_branding' }
+  | { kind: 'both' }
+  | { kind: 'unspecified' }
+  | { kind: 'custom'; value: string };
+
+type LeadSaveResult =
+  | { status: 'saved' }
+  | { status: 'duplicate_warning'; matches: Lead[] };
+
 function normalizeLeadName(value: string): string {
   return value.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
 function normalizeLeadPhone(value: string): string {
-  const digits = value.replace(/\D/g, '');
-  // Treat an Indian +91 prefix as equivalent to the same 10-digit local number.
-  return digits.length === 12 && digits.startsWith('91') ? digits.slice(2) : digits;
+  const trimmed = value.trim();
+  let digits = trimmed.replace(/\D/g, '');
+  // Normalize international '00' dialing prefix (e.g. 0091..., 00971...)
+  if (trimmed.startsWith('00') && digits.startsWith('00') && digits.length > 2) {
+    digits = digits.slice(2);
+  }
+  // Treat Indian +91 / 0091 prefix (12 digits) or leading-zero local (11 digits) as 10-digit local number,
+  // while preserving legitimate international numbers intact.
+  if (digits.length === 12 && digits.startsWith('91')) {
+    return digits.slice(2);
+  }
+  if (digits.length === 11 && digits.startsWith('0')) {
+    return digits.slice(1);
+  }
+  return digits;
+}
+
+function isMatchablePhone(rawValue: string, normalizedDigits: string): boolean {
+  if (!normalizedDigits || normalizedDigits.length > MAX_E164_PHONE_DIGITS) {
+    return false;
+  }
+  if (normalizedDigits.length >= MIN_STANDARD_PHONE_DIGITS) {
+    return true;
+  }
+  // Only allow 8-9 digit international numbers with an explicit '+' or '00' prefix.
+  // Never allow bare 7-digit partial phone numbers to qualify as identity matches.
+  const trimmed = rawValue.trim();
+  const hasExplicitIntlPrefix = trimmed.startsWith('+') || trimmed.startsWith('00');
+  return hasExplicitIntlPrefix && normalizedDigits.length >= MIN_EXPLICIT_INTL_PHONE_DIGITS;
+}
+
+function isEligibleEnrichmentStatus(status?: string | null): boolean {
+  const clean = (status || '').trim().toLowerCase();
+  return clean.length > 0 && !TERMINAL_LEAD_STATUSES.has(clean);
+}
+
+function isWithinEnrichmentWindow(
+  candidateTimestamp?: string | null,
+  incomingTimestamp?: string | null,
+  windowDays = DEFAULT_MANUAL_ENRICH_WINDOW_DAYS,
+): boolean {
+  if (!candidateTimestamp || !incomingTimestamp) return false;
+  const candidateMs = new Date(candidateTimestamp).getTime();
+  const incomingMs = new Date(incomingTimestamp).getTime();
+  if (Number.isNaN(candidateMs) || Number.isNaN(incomingMs)) return false;
+  const windowMs = windowDays * 24 * 60 * 60 * 1000;
+  return Math.abs(candidateMs - incomingMs) <= windowMs;
+}
+
+function normalizeCanonicalService(raw?: string | null): CanonicalService {
+  const clean = (raw || '').normalize('NFKC').trim().toLowerCase();
+  const primary = clean.split('|')[0].trim();
+  const token = primary.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+  if (
+    !token ||
+    token === 'not specified' ||
+    token === 'meta form lead' ||
+    token === 'meta lead' ||
+    token === 'n/a' ||
+    token === 'none'
+  ) {
+    return { kind: 'unspecified' };
+  }
+
+  if (
+    token === 'both' ||
+    token === 'pm and pb' ||
+    token === 'pb and pm' ||
+    token === 'performance marketing and personal branding'
+  ) {
+    return { kind: 'both' };
+  }
+
+  if (
+    token === 'performance marketing' ||
+    token === 'rap' ||
+    token === 'rap program' ||
+    token.startsWith('rap ') ||
+    token === 'pm'
+  ) {
+    return { kind: 'performance_marketing' };
+  }
+
+  if (
+    token === 'personal branding' ||
+    token === 'pb' ||
+    token === 'pb program' ||
+    token.startsWith('pb ')
+  ) {
+    return { kind: 'personal_branding' };
+  }
+
+  return { kind: 'custom', value: token };
+}
+
+function areServicesCompatible(
+  existingService: CanonicalService,
+  incomingService: CanonicalService,
+): boolean {
+  if (existingService.kind === 'unspecified' || incomingService.kind === 'unspecified') {
+    return true;
+  }
+  if (existingService.kind === 'both') {
+    return (
+      incomingService.kind === 'performance_marketing' ||
+      incomingService.kind === 'personal_branding' ||
+      incomingService.kind === 'both'
+    );
+  }
+  if (incomingService.kind === 'both') {
+    return (
+      existingService.kind === 'performance_marketing' ||
+      existingService.kind === 'personal_branding'
+    );
+  }
+  if (existingService.kind !== incomingService.kind) {
+    return false;
+  }
+  if (existingService.kind === 'custom' && incomingService.kind === 'custom') {
+    return existingService.value === incomingService.value;
+  }
+  return true;
 }
 
 function statusLabel(status: Lead['status']) {
@@ -543,34 +681,49 @@ function Workspace({
     }
   }, [selectedLead?.id]);
 
-  const saveLead = async (form: LeadForm, id?: string) => {
+  const saveLead = async (
+    form: LeadForm,
+    id?: string,
+    options?: { allowDuplicate?: boolean },
+  ): Promise<LeadSaveResult> => {
     const assignedTo = isAdmin ? form.assigned_to : profile.id;
     const payload = { ...form, email: form.email || null, service: form.service || 'Not specified', assigned_to: assignedTo };
 
-    // Before a manual insert, redirect an exact name + normalized-phone match to the existing active lead.
-    // This is deliberately conservative: phone-only matches can represent different people or enquiries.
-    if (!id) {
+    // Before a manual insert, check for an active non-terminal lead within the 7-day window
+    // matching normalized name, normalized phone, and compatible service.
+    // Never silently block: surface a reviewable warning with an explicit override.
+    if (!id && !options?.allowDuplicate) {
       const normalizedName = normalizeLeadName(form.name);
       const normalizedPhone = normalizeLeadPhone(form.phone);
-      if (normalizedPhone.length >= 10) {
-        // Re-query at submit time rather than trusting the possibly stale dashboard list.
+      if (normalizedName && isMatchablePhone(form.phone, normalizedPhone)) {
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        const windowMs = DEFAULT_MANUAL_ENRICH_WINDOW_DAYS * 24 * 60 * 60 * 1000;
+        const windowStartIso = new Date(nowMs - windowMs).toISOString();
+        const windowEndIso = new Date(nowMs + windowMs).toISOString();
+        const incomingService = normalizeCanonicalService(form.service);
+
         const { data: currentLeads, error: duplicateCheckError } = await supabase
           .from('leads')
           .select('*')
           .is('deleted_at', null)
-          .neq('status', 'unqualified');
+          .not('status', 'in', '(converted,lost,unqualified)')
+          .gte('created_at', windowStartIso)
+          .lte('created_at', windowEndIso);
         if (duplicateCheckError) throw new Error(friendlyError());
 
-        const existingMatch = ((currentLeads ?? []) as Lead[]).find((candidate) =>
-          normalizeLeadName(candidate.name) === normalizedName &&
-          normalizeLeadPhone(candidate.phone) === normalizedPhone
-        );
+        const matchingLeads = ((currentLeads ?? []) as Lead[]).filter((candidate) => {
+          if (candidate.deleted_at) return false;
+          if (!isEligibleEnrichmentStatus(candidate.status)) return false;
+          if (normalizeLeadName(candidate.name) !== normalizedName) return false;
+          const candidatePhoneNorm = normalizeLeadPhone(candidate.phone);
+          if (!isMatchablePhone(candidate.phone, candidatePhoneNorm) || candidatePhoneNorm !== normalizedPhone) return false;
+          if (!isWithinEnrichmentWindow(candidate.created_at, nowIso, DEFAULT_MANUAL_ENRICH_WINDOW_DAYS)) return false;
+          return areServicesCompatible(normalizeCanonicalService(candidate.service), incomingService);
+        });
 
-        if (existingMatch) {
-          setDataError('A lead with the same name and phone number already exists. We opened the existing record instead of creating a duplicate.');
-          setShowAdd(false);
-          setSelectedLead(existingMatch);
-          return;
+        if (matchingLeads.length > 0) {
+          return { status: 'duplicate_warning', matches: matchingLeads };
         }
       }
     }
@@ -578,6 +731,7 @@ function Workspace({
     const result = id ? await supabase.from('leads').update(payload).eq('id', id).select().maybeSingle() : await supabase.from('leads').insert(payload).select().maybeSingle();
     if (result.error || !result.data) throw new Error(friendlyError());
     await loadData(); setSelectedLead(result.data as Lead); setShowAdd(false);
+    return { status: 'saved' };
   };
 
   const deleteLead = async (id: string) => {
@@ -763,7 +917,18 @@ function Workspace({
         />
       )}
     </main>
-    {showAdd && <LeadModal profiles={profiles} profile={profile} onClose={() => setShowAdd(false)} onSave={(form) => saveLead(form)} />}
+    {showAdd && (
+      <LeadModal
+        profiles={profiles}
+        profile={profile}
+        onClose={() => setShowAdd(false)}
+        onSave={(form, options) => saveLead(form, undefined, options)}
+        onOpenExisting={(existingLead) => {
+          setShowAdd(false);
+          setSelectedLead(existingLead);
+        }}
+      />
+    )}
     {showAddClient && <ClientModal profiles={profiles} profile={profile} onClose={() => setShowAddClient(false)} onSave={(form) => saveClient(form)} />}
     {selectedLead && (
       <LeadDetail
@@ -2184,9 +2349,31 @@ function EmptyState({ compact = false, onAdd }: { compact?: boolean; onAdd?: () 
   </div>;
 }
 
-function LeadModal({ profiles, profile, onClose, onSave }: { profiles: Profile[]; profile: Profile; onClose: () => void; onSave: (form: LeadForm) => Promise<void> }) {
+function LeadModal({
+  profiles,
+  profile,
+  onClose,
+  onSave,
+  onOpenExisting,
+}: {
+  profiles: Profile[];
+  profile: Profile;
+  onClose: () => void;
+  onSave: (form: LeadForm, options?: { allowDuplicate?: boolean }) => Promise<LeadSaveResult | void>;
+  onOpenExisting?: (lead: Lead) => void;
+}) {
   const initial: LeadForm = { ...emptyForm, assigned_to: profile.role === 'admin' ? null : profile.id };
-  return <LeadEditor title="Add a new lead" profiles={profiles} profile={profile} initial={initial} onClose={onClose} onSave={onSave} />;
+  return (
+    <LeadEditor
+      title="Add a new lead"
+      profiles={profiles}
+      profile={profile}
+      initial={initial}
+      onClose={onClose}
+      onSave={onSave}
+      onOpenExisting={onOpenExisting}
+    />
+  );
 }
 
 function LeadDetail({
@@ -2209,7 +2396,7 @@ function LeadDetail({
   callLogs?: LeadCallLog[];
   loadingLogs?: boolean;
   onClose: () => void;
-  onSave: (form: LeadForm) => Promise<void>;
+  onSave: (form: LeadForm) => Promise<LeadSaveResult | void>;
   onSaveCallLog: (logPayload: Omit<LeadCallLog, 'id' | 'created_at' | 'salesperson_id' | 'lead_id'>, leadUpdates: Partial<Lead>) => Promise<void>;
   onConvert: (form: LeadForm, clientData: { company_name: string }) => Promise<void>;
   onDelete?: (id: string) => Promise<void>;
@@ -2255,6 +2442,7 @@ function LeadEditor({
   loadingLogs = false,
   onClose,
   onSave,
+  onOpenExisting,
   onSaveCallLog,
   onConvert,
   onDelete,
@@ -2269,7 +2457,8 @@ function LeadEditor({
   callLogs?: LeadCallLog[];
   loadingLogs?: boolean;
   onClose: () => void;
-  onSave: (form: LeadForm) => Promise<void>;
+  onSave: (form: LeadForm, options?: { allowDuplicate?: boolean }) => Promise<LeadSaveResult | void>;
+  onOpenExisting?: (lead: Lead) => void;
   onSaveCallLog?: (logPayload: Omit<LeadCallLog, 'id' | 'created_at' | 'salesperson_id' | 'lead_id'>, leadUpdates: Partial<Lead>) => Promise<void>;
   onConvert?: (form: LeadForm, clientData: { company_name: string }) => Promise<void>;
   onDelete?: (id: string) => Promise<void>;
@@ -2282,6 +2471,7 @@ function LeadEditor({
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState('');
+  const [duplicateMatches, setDuplicateMatches] = useState<Lead[]>([]);
   const [showConvertConfirm, setShowConvertConfirm] = useState(false);
   const [showCompleteClient, setShowCompleteClient] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -2291,7 +2481,12 @@ function LeadEditor({
   // Call workflow wizard modal state
   const [callWorkflowMode, setCallWorkflowMode] = useState<'outgoing' | 'incoming' | null>(null);
 
-  const update = <K extends keyof LeadForm>(key: K, value: LeadForm[K]) => setForm((current) => ({ ...current, [key]: value }));
+  const update = <K extends keyof LeadForm>(key: K, value: LeadForm[K]) => {
+    setForm((current) => ({ ...current, [key]: value }));
+    if (duplicateMatches.length > 0 && (key === 'name' || key === 'phone' || key === 'service')) {
+      setDuplicateMatches([]);
+    }
+  };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -2305,7 +2500,26 @@ function LeadEditor({
       return;
     }
     try {
-      await onSave(formToSubmit);
+      const result = await onSave(formToSubmit);
+      if (result && result.status === 'duplicate_warning') {
+        setDuplicateMatches(result.matches);
+      } else {
+        setDuplicateMatches([]);
+      }
+    } catch {
+      setError(friendlyError());
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleConfirmDuplicateCreate = async () => {
+    setSaving(true);
+    setError('');
+    const formToSubmit = isMetaLead ? { ...form, source: 'Meta Ads' as const } : form;
+    try {
+      await onSave(formToSubmit, { allowDuplicate: true });
+      setDuplicateMatches([]);
     } catch {
       setError(friendlyError());
     } finally {
@@ -2462,6 +2676,89 @@ function LeadEditor({
         </label>
 
         {error && <div className="auth-message"><CircleAlert size={16} />{error}</div>}
+
+        {!detail && duplicateMatches.length > 0 && (
+          <div
+            role="alert"
+            style={{
+              background: '#fffbeb',
+              border: '1px solid #f59e0b',
+              borderRadius: 8,
+              padding: '12px 14px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+              color: '#78350f',
+              fontSize: 13,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+              <CircleAlert size={17} style={{ flexShrink: 0, marginTop: 2, color: '#d97706' }} />
+              <div>
+                <strong style={{ display: 'block', marginBottom: 2 }}>
+                  Possible duplicate lead detected
+                </strong>
+                <span>
+                  A potentially matching active lead from the last {DEFAULT_MANUAL_ENRICH_WINDOW_DAYS} days already exists with the same name, phone number, and compatible service. Review it below, cancel if it is the same enquiry, or proceed to create a new lead.
+                </span>
+              </div>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {duplicateMatches.map((match) => (
+                <div
+                  key={match.id}
+                  style={{
+                    background: '#ffffff',
+                    border: '1px solid #fde68a',
+                    borderRadius: 6,
+                    padding: '8px 10px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div>
+                    <strong style={{ color: '#1f2937' }}>{match.name}</strong>
+                    <span style={{ color: '#6b7280', marginLeft: 8 }}>
+                      {match.service} · {statusLabel(match.status)} · {formatReceived(match.created_at)}
+                    </span>
+                  </div>
+                  {onOpenExisting && (
+                    <button
+                      type="button"
+                      className="outline-button"
+                      style={{ padding: '4px 10px', fontSize: 12 }}
+                      onClick={() => onOpenExisting(match)}
+                      disabled={saving}
+                    >
+                      Open existing lead
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="outline-button"
+                onClick={() => setDuplicateMatches([])}
+                disabled={saving}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="lime-button"
+                onClick={handleConfirmDuplicateCreate}
+                disabled={saving}
+              >
+                {saving ? 'Creating…' : 'Create new lead anyway'}
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="drawer-footer-spread">
           {isAdmin && detail && onDelete && lead?.id ? (

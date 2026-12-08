@@ -134,13 +134,178 @@ interface MetaFieldData {
 
 type SupportedFieldContainer = MetaFieldData[] | Record<string, unknown> | string;
 
+const DEFAULT_MANUAL_ENRICH_WINDOW_DAYS = 7;
+const MIN_STANDARD_PHONE_DIGITS = 10;
+const MIN_EXPLICIT_INTL_PHONE_DIGITS = 8;
+const MAX_E164_PHONE_DIGITS = 15;
+const TERMINAL_LEAD_STATUSES = new Set(["converted", "lost", "unqualified"]);
+
+type CanonicalService =
+  | { kind: "performance_marketing" }
+  | { kind: "personal_branding" }
+  | { kind: "both" }
+  | { kind: "unspecified" }
+  | { kind: "custom"; value: string };
+
+/**
+ * Webhook enrichment window defaults to 7 days and can be overridden via
+ * MANUAL_ENRICH_WINDOW_DAYS (frontend duplicate warning uses the 7-day default).
+ */
+function resolveManualEnrichWindowDays(): number {
+  const raw = Deno.env.get("MANUAL_ENRICH_WINDOW_DAYS")?.trim();
+  if (!raw) return DEFAULT_MANUAL_ENRICH_WINDOW_DAYS;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 365) {
+    return DEFAULT_MANUAL_ENRICH_WINDOW_DAYS;
+  }
+  return parsed;
+}
+
 function normalizeLeadName(value: string): string {
-  return value.normalize("NFKC").trim().toLocaleLowerCase().replace(/\s+/g, " ");
+  return value.normalize("NFKC").trim().toLowerCase().replace(/\s+/g, " ");
 }
 
 function normalizeLeadPhone(value: string): string {
-  const digits = value.replace(/\D/g, "");
-  return digits.length === 12 && digits.startsWith("91") ? digits.slice(2) : digits;
+  const trimmed = value.trim();
+  let digits = trimmed.replace(/\D/g, "");
+  // Normalize international '00' dialing prefix (e.g. 0091..., 00971...)
+  if (trimmed.startsWith("00") && digits.startsWith("00") && digits.length > 2) {
+    digits = digits.slice(2);
+  }
+  // Treat Indian +91 / 0091 prefix (12 digits) or leading-zero local (11 digits) as 10-digit local number,
+  // while preserving legitimate international numbers intact.
+  if (digits.length === 12 && digits.startsWith("91")) {
+    return digits.slice(2);
+  }
+  if (digits.length === 11 && digits.startsWith("0")) {
+    return digits.slice(1);
+  }
+  return digits;
+}
+
+function isMatchablePhone(rawValue: string, normalizedDigits: string): boolean {
+  if (!normalizedDigits || normalizedDigits.length > MAX_E164_PHONE_DIGITS) {
+    return false;
+  }
+  if (normalizedDigits.length >= MIN_STANDARD_PHONE_DIGITS) {
+    return true;
+  }
+  // Only allow 8-9 digit international numbers with an explicit '+' or '00' prefix.
+  // Never allow bare 7-digit partial phone numbers to qualify as identity matches.
+  const trimmed = rawValue.trim();
+  const hasExplicitIntlPrefix = trimmed.startsWith("+") || trimmed.startsWith("00");
+  return hasExplicitIntlPrefix && normalizedDigits.length >= MIN_EXPLICIT_INTL_PHONE_DIGITS;
+}
+
+function isEligibleEnrichmentStatus(status?: string | null): boolean {
+  const clean = (status || "").trim().toLowerCase();
+  return clean.length > 0 && !TERMINAL_LEAD_STATUSES.has(clean);
+}
+
+function isWithinEnrichmentWindow(
+  candidateTimestamp?: string | null,
+  incomingTimestamp?: string | null,
+  windowDays = DEFAULT_MANUAL_ENRICH_WINDOW_DAYS,
+): boolean {
+  if (!candidateTimestamp || !incomingTimestamp) return false;
+  const candidateMs = new Date(candidateTimestamp).getTime();
+  const incomingMs = new Date(incomingTimestamp).getTime();
+  if (Number.isNaN(candidateMs) || Number.isNaN(incomingMs)) return false;
+  const windowMs = windowDays * 24 * 60 * 60 * 1000;
+  return Math.abs(candidateMs - incomingMs) <= windowMs;
+}
+
+function normalizeCanonicalService(
+  raw?: string | null,
+  fallbackSpecialization?: SalesSpecialization | null,
+): CanonicalService {
+  const clean = (raw || "").normalize("NFKC").trim().toLowerCase();
+  const primary = clean.split("|")[0].trim();
+  const token = primary.replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
+
+  if (
+    !token ||
+    token === "not specified" ||
+    token === "meta form lead" ||
+    token === "meta lead" ||
+    token === "n/a" ||
+    token === "none"
+  ) {
+    if (fallbackSpecialization === "performance_marketing") return { kind: "performance_marketing" };
+    if (fallbackSpecialization === "personal_branding") return { kind: "personal_branding" };
+    return { kind: "unspecified" };
+  }
+
+  if (
+    token === "both" ||
+    token === "pm and pb" ||
+    token === "pb and pm" ||
+    token === "performance marketing and personal branding"
+  ) {
+    return { kind: "both" };
+  }
+
+  if (
+    token === "performance marketing" ||
+    token === "rap" ||
+    token === "rap program" ||
+    token.startsWith("rap ") ||
+    token === "pm"
+  ) {
+    return { kind: "performance_marketing" };
+  }
+
+  if (
+    token === "personal branding" ||
+    token === "pb" ||
+    token === "pb program" ||
+    token.startsWith("pb ")
+  ) {
+    return { kind: "personal_branding" };
+  }
+
+  return { kind: "custom", value: token };
+}
+
+function areServicesCompatible(
+  manualService: CanonicalService,
+  incomingService: CanonicalService,
+): boolean {
+  if (manualService.kind === "unspecified" || incomingService.kind === "unspecified") {
+    return true;
+  }
+  if (manualService.kind === "both") {
+    return (
+      incomingService.kind === "performance_marketing" ||
+      incomingService.kind === "personal_branding" ||
+      incomingService.kind === "both"
+    );
+  }
+  if (incomingService.kind === "both") {
+    return (
+      manualService.kind === "performance_marketing" ||
+      manualService.kind === "personal_branding"
+    );
+  }
+  if (manualService.kind !== incomingService.kind) {
+    return false;
+  }
+  if (manualService.kind === "custom" && incomingService.kind === "custom") {
+    return manualService.value === incomingService.value;
+  }
+  return true;
+}
+
+function appendMetaNotesSafely(
+  existingNotes: string | null | undefined,
+  incomingNotes: string,
+): string {
+  const existing = (existingNotes || "").trim();
+  const incoming = incomingNotes.trim();
+  if (!incoming) return existing;
+  if (!existing) return incoming;
+  if (existing.includes(incoming)) return existing;
+  return `${existing}\n\n${incoming}`;
 }
 
 const STANDARD_SERVICE_KEYS = new Set([
@@ -155,7 +320,14 @@ const STANDARD_SERVICE_KEYS = new Set([
 function isGenericServicePlaceholder(value?: string | null): boolean {
   if (!value || typeof value !== "string") return true;
   const clean = value.trim().toLowerCase();
-  return !clean || clean === "meta form lead" || clean === "meta lead" || clean === "not specified";
+  return (
+    !clean ||
+    clean === "meta form lead" ||
+    clean === "meta lead" ||
+    clean === "not specified" ||
+    clean === "n/a" ||
+    clean === "none"
+  );
 }
 
 function formatFieldValues(raw: unknown): string {
@@ -807,105 +979,140 @@ Deno.serve(async (req: Request) => {
       }
       const compiledNotes = notesParts.join("\n");
 
-      // 4.85 Conservative enrichment for a manually entered lead (PR #5).
-      // Only consider an exact normalized full-name + normalized phone match
-      // with exactly one active manual candidate. Never merge on phone alone.
+      // 4.85 Safe Manual-Lead Enrichment (7-day symmetric window + service compatibility + active status).
+      // Enriches only when there is exactly one active, non-terminal manual lead matching
+      // normalized full name, normalized phone, compatible service, and the timestamp window.
+      // Never merges on phone alone; ambiguous or non-matching enquiries fall through to new-lead routing.
       if (job.leadgen_id) {
-        const { data: manualCandidates, error: candidateLookupError } = await supabase
-          .from("leads")
-          .select("id, name, phone, email, service, notes, meta_lead_id, deleted_at")
-          .is("meta_lead_id", null)
-          .is("deleted_at", null);
+        const normalizedIncomingName = normalizeLeadName(leadName);
+        const normalizedIncomingPhone = normalizeLeadPhone(leadPhone);
+        const enrichWindowDays = resolveManualEnrichWindowDays();
+        const incomingReceivedMs = new Date(receivedAt).getTime();
 
-        if (candidateLookupError) {
-          console.error("Error checking manual lead candidates:", candidateLookupError.message);
-          return errorResponse("Could not safely check for an existing manual lead. Please retry.", 500);
-        }
+        if (
+          normalizedIncomingName &&
+          isMatchablePhone(leadPhone, normalizedIncomingPhone) &&
+          !Number.isNaN(incomingReceivedMs)
+        ) {
+          const windowMs = enrichWindowDays * 24 * 60 * 60 * 1000;
+          const windowStartIso = new Date(incomingReceivedMs - windowMs).toISOString();
+          const windowEndIso = new Date(incomingReceivedMs + windowMs).toISOString();
+          const incomingCanonicalService = normalizeCanonicalService(leadService, formSpecialization);
 
-        const matchingManualLeads = (manualCandidates || []).filter((candidate: any) =>
-          normalizeLeadName(candidate.name) === normalizeLeadName(leadName) &&
-          normalizeLeadPhone(candidate.phone) === normalizeLeadPhone(leadPhone)
-        );
-
-        if (matchingManualLeads.length === 1) {
-          const manualLead = matchingManualLeads[0];
-          const enrichedNotes = [manualLead.notes?.trim(), compiledNotes]
-            .filter((part: string | undefined) => Boolean(part))
-            .join("\n\n");
-
-          const updatePayload: Record<string, unknown> = {
-            meta_lead_id: job.leadgen_id,
-            source: "Meta Ads",
-            notes: enrichedNotes,
-          };
-          if (!manualLead.email && leadEmail) updatePayload.email = leadEmail;
-          if ((!manualLead.service || manualLead.service === "Not specified") && leadService !== "Not specified") {
-            updatePayload.service = leadService;
-          }
-
-          const { data: enrichedLead, error: enrichError } = await supabase
+          const { data: manualCandidates, error: candidateLookupError } = await supabase
             .from("leads")
-            .update(updatePayload)
-            .eq("id", manualLead.id)
+            .select("id, name, phone, email, service, status, notes, meta_lead_id, created_at, deleted_at")
             .is("meta_lead_id", null)
             .is("deleted_at", null)
-            .select()
-            .maybeSingle();
+            .not("status", "in", "(converted,lost,unqualified)")
+            .gte("created_at", windowStartIso)
+            .lte("created_at", windowEndIso);
 
-          if (enrichError) {
-            if (enrichError.code === "23505") {
-              const { data: concurrentDuplicate } = await supabase
-                .from("leads")
-                .select("id, name, phone, email, source, service, status, assigned_to, meta_lead_id, created_at")
-                .eq("meta_lead_id", job.leadgen_id)
-                .maybeSingle();
+          if (candidateLookupError) {
+            console.error("Error checking manual lead candidates:", candidateLookupError.message);
+            return errorResponse("Could not safely check for an existing manual lead. Please retry.", 500);
+          }
+
+          const matchingManualLeads = (manualCandidates || []).filter((candidate: any) => {
+            if (!candidate || candidate.deleted_at || candidate.meta_lead_id) return false;
+            if (!isEligibleEnrichmentStatus(candidate.status)) return false;
+            if (normalizeLeadName(String(candidate.name || "")) !== normalizedIncomingName) return false;
+            const candidatePhoneRaw = String(candidate.phone || "");
+            const candidatePhoneNorm = normalizeLeadPhone(candidatePhoneRaw);
+            if (!isMatchablePhone(candidatePhoneRaw, candidatePhoneNorm) || candidatePhoneNorm !== normalizedIncomingPhone) return false;
+            if (!isWithinEnrichmentWindow(candidate.created_at, receivedAt, enrichWindowDays)) return false;
+            const candidateCanonicalService = normalizeCanonicalService(candidate.service);
+            return areServicesCompatible(candidateCanonicalService, incomingCanonicalService);
+          });
+
+          if (matchingManualLeads.length === 1) {
+            const manualLead = matchingManualLeads[0];
+            const enrichedNotes = appendMetaNotesSafely(manualLead.notes, compiledNotes);
+
+            // Preserve all sales workflow & history fields (assigned_to, status, follow_up_date,
+            // next_follow_up_at, qualification_status, created_at, created_by, call logs, clients).
+            const updatePayload: Record<string, unknown> = {
+              meta_lead_id: job.leadgen_id,
+              source: "Meta Ads",
+              notes: enrichedNotes,
+            };
+            if (!manualLead.email && leadEmail) {
+              updatePayload.email = leadEmail;
+            }
+            if (
+              isGenericServicePlaceholder(manualLead.service) &&
+              !isGenericServicePlaceholder(leadService)
+            ) {
+              updatePayload.service = leadService;
+            }
+
+            const { data: enrichedLead, error: enrichError } = await supabase
+              .from("leads")
+              .update(updatePayload)
+              .eq("id", manualLead.id)
+              .is("meta_lead_id", null)
+              .is("deleted_at", null)
+              .not("status", "in", "(converted,lost,unqualified)")
+              .select()
+              .maybeSingle();
+
+            if (enrichError) {
+              if (enrichError.code === "23505") {
+                const { data: concurrentDuplicate } = await supabase
+                  .from("leads")
+                  .select("id, name, phone, email, source, service, status, assigned_to, meta_lead_id, created_at")
+                  .eq("meta_lead_id", job.leadgen_id)
+                  .maybeSingle();
+                results.push({
+                  success: true,
+                  duplicate: true,
+                  message: "This Meta lead was already processed by a concurrent request.",
+                  lead: concurrentDuplicate,
+                });
+                continue;
+              }
+              console.error("Error enriching manual lead:", enrichError.message);
+              return errorResponse("Could not safely enrich the existing manual lead.", 500);
+            }
+
+            if (enrichedLead) {
               results.push({
                 success: true,
-                duplicate: true,
-                message: "This Meta lead was already processed by a concurrent request.",
-                lead: concurrentDuplicate,
+                duplicate: false,
+                enriched: true,
+                message: "Matched one eligible manual lead within the enrichment window; Meta details were appended without altering sales workflow.",
+                lead: enrichedLead,
               });
               continue;
             }
-            console.error("Error enriching manual lead:", enrichError.message);
-            return errorResponse("Could not safely enrich the existing manual lead.", 500);
-          }
 
-          if (enrichedLead) {
-            results.push({
-              success: true,
-              duplicate: false,
-              enriched: true,
-              message: "Matched one manual lead by exact phone and full name; Meta details were added without changing its sales workflow.",
-              lead: enrichedLead,
-            });
-            continue;
-          }
+            // Conditional update affected 0 rows: re-check whether THIS exact Meta Lead ID
+            // was already linked/inserted by a concurrent request.
+            const { data: linkedLead, error: linkedLookupError } = await supabase
+              .from("leads")
+              .select("id, name, phone, email, source, service, status, assigned_to, meta_lead_id, created_at")
+              .eq("meta_lead_id", job.leadgen_id)
+              .maybeSingle();
+            if (linkedLookupError) {
+              console.error("Error checking concurrent Meta lead link:", linkedLookupError.message);
+              return errorResponse("Could not confirm whether this Meta lead was already processed. Please retry.", 500);
+            }
+            if (linkedLead) {
+              results.push({
+                success: true,
+                duplicate: true,
+                message: "This Meta lead was already linked by a concurrent request.",
+                lead: linkedLead,
+              });
+              continue;
+            }
 
-          // Another webhook may have linked this manual row after our lookup.
-          // Never fall through to insert a second lead when the conditional update
-          // affects zero rows; re-check the Meta ID and fail safely if unresolved.
-          const { data: linkedLead, error: linkedLookupError } = await supabase
-            .from("leads")
-            .select("id, name, phone, email, source, service, status, assigned_to, meta_lead_id, created_at")
-            .eq("meta_lead_id", job.leadgen_id)
-            .maybeSingle();
-          if (linkedLookupError) {
-            console.error("Error checking concurrent Meta lead link:", linkedLookupError.message);
-            return errorResponse("Could not confirm whether this Meta lead was already processed. Please retry.", 500);
+            // A different Meta Lead ID claimed the manual record (or it was closed/deleted mid-flight).
+            // Fall through to normal new-lead insertion and specialization-pool routing so no enquiry is lost.
+            console.warn(`[meta-lead-webhook] Manual lead candidate changed mid-flight for leadgen_id ${job.leadgen_id}; proceeding with new lead creation.`);
+          } else if (matchingManualLeads.length > 1) {
+            console.warn(`[meta-lead-webhook] Ambiguous manual enrichment (${matchingManualLeads.length} eligible candidates for form ${job.form_id}); creating a new lead instead of merging.`);
           }
-          if (linkedLead) {
-            results.push({
-              success: true,
-              duplicate: true,
-              message: "This Meta lead was already linked by a concurrent request.",
-              lead: linkedLead,
-            });
-            continue;
-          }
-          return errorResponse("The matching manual lead changed during import. Please retry this Meta lead.", 409);
-        } else if (matchingManualLeads.length > 1) {
-          console.warn("[meta-lead-webhook] Multiple exact manual matches found; creating a separate Meta lead instead of merging.");
         }
       }
 
