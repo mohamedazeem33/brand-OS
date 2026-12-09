@@ -1698,7 +1698,7 @@ function Dashboard({
       value: activeCount,
       note: 'Contacted & follow-up',
       icon: Target,
-      onClick: () => onNavigateFilteredLeads('active'),
+      onClick: () => onNavigateFilteredLeads('contacted_follow_up'),
     },
     {
       label: 'Follow-ups due',
@@ -1907,6 +1907,15 @@ function LeadsPage({
       >
         Active leads <b>{filterCounts.active}</b>
       </button>
+      {quickFilter === 'contacted_follow_up' && (
+        <button
+          type="button"
+          className="quick-filter-pill active"
+          onClick={() => onQuickFilterChange('contacted_follow_up')}
+        >
+          Contacted &amp; follow-up <b>{filterCounts.contacted_follow_up}</b>
+        </button>
+      )}
       <button
         type="button"
         className={`quick-filter-pill ${quickFilter === 'follow_ups' ? 'active' : ''}`}

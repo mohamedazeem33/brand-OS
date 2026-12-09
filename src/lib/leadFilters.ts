@@ -1,4 +1,10 @@
-export type LeadQuickFilter = 'all' | 'new' | 'active' | 'follow_ups' | 'converted';
+export type LeadQuickFilter =
+  | 'all'
+  | 'new'
+  | 'active'
+  | 'contacted_follow_up'
+  | 'follow_ups'
+  | 'converted';
 
 export type FilterableLead = {
   status: string;
@@ -39,13 +45,15 @@ export function matchesLeadQuickFilter<T extends FilterableLead>(
 ): boolean {
   if (quickFilter === 'new') return isNewUncontactedLead(lead);
   if (quickFilter === 'active') return isActiveQuickFilterLead(lead);
+  if (quickFilter === 'contacted_follow_up') return isDashboardActiveLead(lead);
   if (quickFilter === 'follow_ups') return isFollowUpDueFn(lead);
   if (quickFilter === 'converted') return lead.status === 'converted';
   return true;
 }
 
 /**
- * Computes quick-filter counts for the Leads page quick-filter pills.
+ * Computes quick-filter counts for both the Dashboard metrics and the Leads
+ * page quick-filter pills so every displayed count matches its filtered rows.
  */
 export function computeLeadQuickFilterCounts<T extends FilterableLead>(
   leads: T[],
@@ -55,6 +63,7 @@ export function computeLeadQuickFilterCounts<T extends FilterableLead>(
     all: leads.length,
     new: leads.filter(isNewUncontactedLead).length,
     active: leads.filter(isActiveQuickFilterLead).length,
+    contacted_follow_up: leads.filter(isDashboardActiveLead).length,
     follow_ups: leads.filter(isFollowUpDueFn).length,
     converted: leads.filter((lead) => lead.status === 'converted').length,
   };
