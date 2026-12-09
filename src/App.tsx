@@ -58,6 +58,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { parseMetaInstantFormUrl } from '@/lib/metaFormParser';
+import { performLocalSignOut } from '@/lib/authSignOut';
 
 type SalesSpecialization = 'performance_marketing' | 'personal_branding';
 const salesSpecializations: { id: SalesSpecialization; label: string }[] = [
@@ -427,50 +428,100 @@ function App() {
     loadAgencyBranding();
   }, []);
 
+  const authEpochRef = useRef(0);
+
+  const resetLocalAuthState = (nextError = '') => {
+    authEpochRef.current += 1;
+    setSession(null);
+    setProfile(null);
+    setAuthError(nextError);
+    setView('login');
+  };
+
+  const handleSignOut = async () => {
+    await performLocalSignOut({
+      authClient: supabase.auth,
+      supabaseUrl: import.meta.env.VITE_SUPABASE_URL,
+      onLocalStateCleared: () => resetLocalAuthState(''),
+    });
+  };
+
   useEffect(() => {
     let mounted = true;
+    const params = new URLSearchParams(window.location.hash.slice(1));
+    const errCode = params.get('error_code') || new URLSearchParams(window.location.search).get('error_code');
+    if (errCode === '403' || errCode === '422' || errCode === '410') {
+      setView('invite_error');
+      return;
+    }
+
+    const initialEpoch = authEpochRef.current;
+
     supabase.auth.getSession().then(({ data }) => {
-      if (!mounted) return;
+      if (!mounted || authEpochRef.current !== initialEpoch) return;
       setSession(data.session);
-      setView(data.session ? 'login' : 'login');
-      const params = new URLSearchParams(window.location.hash.slice(1));
-      const errCode = params.get('error_code') || new URLSearchParams(window.location.search).get('error_code');
-      if (errCode === '403' || errCode === '422' || errCode === '410') {
-        setView('invite_error');
-      }
-    });
-    const { data: listener } = supabase.auth.onAuthStateChange((event, nextSession) => {
-      if (!mounted) return;
-      setSession(nextSession);
-      if (event === 'PASSWORD_RECOVERY') {
-        setInviteEmail(nextSession?.user?.email ?? '');
-        setView('set_password');
-      } else if (event === 'SIGNED_OUT') {
+      if (!data.session) {
+        setProfile(null);
         setView('login');
       }
     });
+
+    const { data: listener } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      if (!mounted) return;
+      authEpochRef.current += 1;
+      if (event === 'PASSWORD_RECOVERY') {
+        setSession(nextSession);
+        setInviteEmail(nextSession?.user?.email ?? '');
+        setView('set_password');
+      } else if (event === 'SIGNED_OUT') {
+        setSession(null);
+        setProfile(null);
+        setView('login');
+      } else {
+        setSession(nextSession);
+      }
+    });
+
     return () => { mounted = false; listener.subscription.unsubscribe(); };
   }, []);
 
   useEffect(() => {
     if (view === 'set_password' || view === 'invite_error') return;
     if (!session) { setProfile(null); setView('login'); return; }
-    supabase.from('profiles').select('id, email, full_name, role, is_active, specialization').eq('id', session.user.id).maybeSingle().then(async ({ data, error }) => {
-      if (error || !data || !data.is_active) {
-        await supabase.auth.signOut().catch(() => {});
-        setProfile(null);
-        setAuthError(data && !data.is_active ? 'This account has been deactivated. Please contact your administrator.' : 'This account does not have workspace access. Contact your administrator.');
-        setView('login');
-      }
-      else { setProfile(data as Profile); setView('workspace'); }
-    });
+    let cancelled = false;
+    const lookupEpoch = authEpochRef.current;
+
+    supabase
+      .from('profiles')
+      .select('id, email, full_name, role, is_active, specialization')
+      .eq('id', session.user.id)
+      .maybeSingle()
+      .then(async ({ data, error }) => {
+        if (cancelled || authEpochRef.current !== lookupEpoch) return;
+        if (error || !data || !data.is_active) {
+          const message = data && !data.is_active
+            ? 'This account has been deactivated. Please contact your administrator.'
+            : 'This account does not have workspace access. Contact your administrator.';
+          setAuthError(message);
+          await performLocalSignOut({
+            authClient: supabase.auth,
+            supabaseUrl: import.meta.env.VITE_SUPABASE_URL,
+            onLocalStateCleared: () => resetLocalAuthState(message),
+          });
+        } else {
+          setProfile(data as Profile);
+          setView('workspace');
+        }
+      });
+
+    return () => { cancelled = true; };
   }, [session, view]);
 
   if (view === 'loading') return <div className="loading-screen"><div className="loading-mark">T</div><span>Loading workspace</span></div>;
   if (view === 'set_password') return <SetPassword email={inviteEmail} onDone={() => setView('login')} agencyBranding={agencyBranding} />;
   if (view === 'invite_error') return <InviteError agencyBranding={agencyBranding} />;
   if (view === 'login' || !session || !profile) return <Login error={authError} onError={setAuthError} agencyBranding={agencyBranding} />;
-  return <Workspace profile={profile} agencyBranding={agencyBranding} onAgencyBrandingChange={setAgencyBranding} />;
+  return <Workspace profile={profile} agencyBranding={agencyBranding} onAgencyBrandingChange={setAgencyBranding} onSignOut={handleSignOut} />;
 }
 
 function Login({ error, onError, agencyBranding }: { error: string; onError: (message: string) => void; agencyBranding: { agency_name: string; logo_url: string | null } }) {
@@ -586,10 +637,12 @@ function Workspace({
   profile,
   agencyBranding,
   onAgencyBrandingChange,
+  onSignOut,
 }: {
   profile: Profile;
   agencyBranding: { agency_name: string; logo_url: string | null };
   onAgencyBrandingChange: (b: { agency_name: string; logo_url: string | null }) => void;
+  onSignOut: () => Promise<void>;
 }) {
   const isAdmin = profile.role === 'admin';
   const allowedPages = useMemo<Page[]>(() => (
@@ -873,7 +926,17 @@ function Workspace({
     setPage('leads');
   };
 
-  const signOut = async () => { await supabase.auth.signOut(); };
+  const [signingOut, setSigningOut] = useState(false);
+
+  const signOut = async () => {
+    if (signingOut) return;
+    setSigningOut(true);
+    try {
+      await onSignOut();
+    } finally {
+      setSigningOut(false);
+    }
+  };
 
   return <div className="app-shell">
     <aside className={`sidebar ${mobileNav ? 'open' : ''}`}>
@@ -891,7 +954,7 @@ function Workspace({
           </button>
         ))}
       </nav>
-      <div className="sidebar-bottom"><div className="user-chip"><div className="avatar">{profile.full_name.slice(0, 1).toUpperCase()}</div><div><strong>{profile.full_name}</strong><span>{profile.role.split('_').join(' ')}</span></div><ChevronDown size={16} /></div><button className="signout" onClick={signOut}><LogOut size={17} /> Sign out</button></div>
+      <div className="sidebar-bottom"><div className="user-chip"><div className="avatar">{profile.full_name.slice(0, 1).toUpperCase()}</div><div><strong>{profile.full_name}</strong><span>{profile.role.split('_').join(' ')}</span></div><ChevronDown size={16} /></div><button className="signout" onClick={signOut} disabled={signingOut}><LogOut size={17} /> {signingOut ? 'Signing out…' : 'Sign out'}</button></div>
     </aside>
     {mobileNav && <button className="mobile-overlay" aria-label="Close navigation" onClick={() => setMobileNav(false)} />}
     <main className="main-area">
