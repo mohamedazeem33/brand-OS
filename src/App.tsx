@@ -58,6 +58,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { parseMetaInstantFormUrl } from '@/lib/metaFormParser';
+import { TEAMBOARD_URL } from '@/config/externalApps';
 import { performLocalSignOut } from '@/lib/authSignOut';
 
 type SalesSpecialization = 'performance_marketing' | 'personal_branding';
@@ -553,6 +554,18 @@ function Login({ error, onError, agencyBranding }: { error: string; onError: (me
       <div className="login-meta"><span>Secure internal workspace</span><button type="button" onClick={() => onError('Please contact your administrator to reset your password.')}>Forgot password? Contact admin</button></div>
       {error && <div className="auth-message"><CircleAlert size={16} />{error}</div>}
       <button className="lime-button login-button" disabled={loading}>{loading ? 'Checking access…' : <>Log in <ArrowUpRight size={18} /></>}</button>
+      <div className="login-secondary-link-wrap">
+        <a
+          className="login-teamboard-link"
+          href={TEAMBOARD_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Open Teamboard, our team task app, in a new tab"
+        >
+          <span>Open Teamboard</span>
+          <ArrowUpRight size={15} aria-hidden="true" />
+        </a>
+      </div>
     </form>
     <footer className="login-footer"><span>{agencyBranding.agency_name}</span><span>01 / Access</span></footer>
   </main>;
@@ -954,7 +967,19 @@ function Workspace({
           </button>
         ))}
       </nav>
-      <div className="sidebar-bottom"><div className="user-chip"><div className="avatar">{profile.full_name.slice(0, 1).toUpperCase()}</div><div><strong>{profile.full_name}</strong><span>{profile.role.split('_').join(' ')}</span></div><ChevronDown size={16} /></div><button className="signout" onClick={signOut} disabled={signingOut}><LogOut size={17} /> {signingOut ? 'Signing out…' : 'Sign out'}</button></div>
+      <div className="sidebar-bottom">
+        <a
+          className="sidebar-external-link"
+          href={TEAMBOARD_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Open Teamboard, our team task app, in a new tab"
+          onClick={() => setMobileNav(false)}
+        >
+          <span>Open Teamboard</span>
+          <ArrowUpRight size={15} aria-hidden="true" />
+        </a>
+        <div className="user-chip"><div className="avatar">{profile.full_name.slice(0, 1).toUpperCase()}</div><div><strong>{profile.full_name}</strong><span>{profile.role.split('_').join(' ')}</span></div><ChevronDown size={16} /></div><button className="signout" onClick={signOut} disabled={signingOut}><LogOut size={17} /> {signingOut ? 'Signing out…' : 'Sign out'}</button></div>
     </aside>
     {mobileNav && <button className="mobile-overlay" aria-label="Close navigation" onClick={() => setMobileNav(false)} />}
     <main className="main-area">
