@@ -60,6 +60,12 @@ import { supabase } from '@/lib/supabase';
 import { parseMetaInstantFormUrl } from '@/lib/metaFormParser';
 import { TEAMBOARD_URL } from '@/config/externalApps';
 import { performLocalSignOut } from '@/lib/authSignOut';
+import {
+  computeLeadQuickFilterCounts,
+  countDashboardActiveLeads,
+  matchesLeadQuickFilter,
+  type LeadQuickFilter,
+} from '@/lib/leadFilters';
 
 type SalesSpecialization = 'performance_marketing' | 'personal_branding';
 const salesSpecializations: { id: SalesSpecialization; label: string }[] = [
@@ -141,7 +147,6 @@ type Client = {
 };
 
 type Page = 'dashboard' | 'leads' | 'clients' | 'attendance' | 'finance' | 'team' | 'settings' | 'deleted_leads' | 'unqualified_leads';
-type LeadQuickFilter = 'all' | 'today' | 'active' | 'follow_ups' | 'converted';
 type LeadForm = Omit<Lead, 'id' | 'created_at' | 'updated_at' | 'received_at' | 'meta_lead_id' | 'deleted_at' | 'deleted_by' | 'next_follow_up_at' | 'qualification_status' | 'unqualified_reason' | 'unqualified_notes' | 'unqualified_at' | 'unqualified_by'>;
 type ClientForm = Omit<Client, 'id' | 'created_by' | 'created_at' | 'updated_at' | 'lead_id'>;
 
@@ -1674,25 +1679,26 @@ function Dashboard({
   onNavigateFilteredLeads: (filter: LeadQuickFilter) => void;
 }) {
   const isAdmin = profile.role === 'admin';
-  const convertedLeads = leads.filter((lead) => lead.status === 'converted');
-  const todayCount = leads.filter((lead) => isReceivedToday(lead.received_at)).length;
-  const activeCount = leads.filter((lead) => ['new', 'contacted', 'follow_up'].includes(lead.status)).length;
-  const followUpCount = leads.filter(isFollowUpDue).length;
+  const filterCounts = useMemo(() => computeLeadQuickFilterCounts(leads, isFollowUpDue), [leads]);
+  const newCount = filterCounts.new;
+  const activeCount = useMemo(() => countDashboardActiveLeads(leads), [leads]);
+  const followUpCount = filterCounts.follow_ups;
+  const convertedCount = filterCounts.converted;
 
   const metrics = [
     {
-      label: "Today's new leads",
-      value: todayCount,
-      note: 'Received since midnight',
+      label: 'New / Uncontacted Leads',
+      value: newCount,
+      note: 'Awaiting first status update',
       icon: Sparkles,
-      onClick: () => onNavigateFilteredLeads('today'),
+      onClick: () => onNavigateFilteredLeads('new'),
     },
     {
       label: 'Total active leads',
       value: activeCount,
-      note: 'New, contacted & follow-up',
+      note: 'Contacted & follow-up',
       icon: Target,
-      onClick: () => onNavigateFilteredLeads('active'),
+      onClick: () => onNavigateFilteredLeads('contacted_follow_up'),
     },
     {
       label: 'Follow-ups due',
@@ -1703,8 +1709,8 @@ function Dashboard({
     },
     {
       label: 'Converted leads',
-      value: convertedLeads.length,
-      note: `${leads.length ? Math.round((convertedLeads.length / leads.length) * 100) : 0}% conversion rate`,
+      value: convertedCount,
+      note: `${leads.length ? Math.round((convertedCount / leads.length) * 100) : 0}% conversion rate`,
       icon: Check,
       onClick: () => onNavigateFilteredLeads('converted'),
     },
@@ -1838,13 +1844,7 @@ function LeadsPage({
   const [status, setStatus] = useState('All statuses');
   const [assignee, setAssignee] = useState('All owners');
 
-  const filterCounts = useMemo(() => ({
-    all: leads.length,
-    today: leads.filter((l) => isReceivedToday(l.received_at)).length,
-    active: leads.filter((l) => ['new', 'contacted', 'follow_up'].includes(l.status)).length,
-    follow_ups: leads.filter(isFollowUpDue).length,
-    converted: leads.filter((l) => l.status === 'converted').length,
-  }), [leads]);
+  const filterCounts = useMemo(() => computeLeadQuickFilterCounts(leads, isFollowUpDue), [leads]);
 
   const filtered = useMemo(() => leads.filter((lead) => {
     const matchesQuery = [lead.name, lead.phone, lead.email ?? '', lead.service].join(' ').toLowerCase().includes(query.toLowerCase());
@@ -1853,15 +1853,7 @@ function LeadsPage({
     if (status !== 'All statuses' && lead.status !== status) return false;
     if (assignee !== 'All owners' && lead.assigned_to !== assignee) return false;
 
-    if (quickFilter === 'today') {
-      if (!isReceivedToday(lead.received_at)) return false;
-    } else if (quickFilter === 'active') {
-      if (!['new', 'contacted', 'follow_up'].includes(lead.status)) return false;
-    } else if (quickFilter === 'follow_ups') {
-      if (!isFollowUpDue(lead)) return false;
-    } else if (quickFilter === 'converted') {
-      if (lead.status !== 'converted') return false;
-    }
+    if (!matchesLeadQuickFilter(lead, quickFilter, isFollowUpDue)) return false;
 
     return true;
   }), [leads, query, source, status, assignee, quickFilter]);
@@ -1903,10 +1895,10 @@ function LeadsPage({
       </button>
       <button
         type="button"
-        className={`quick-filter-pill ${quickFilter === 'today' ? 'active' : ''}`}
-        onClick={() => onQuickFilterChange('today')}
+        className={`quick-filter-pill ${quickFilter === 'new' ? 'active' : ''}`}
+        onClick={() => onQuickFilterChange('new')}
       >
-        Today's new <b>{filterCounts.today}</b>
+        New / Uncontacted Leads <b>{filterCounts.new}</b>
       </button>
       <button
         type="button"
@@ -1915,6 +1907,15 @@ function LeadsPage({
       >
         Active leads <b>{filterCounts.active}</b>
       </button>
+      {quickFilter === 'contacted_follow_up' && (
+        <button
+          type="button"
+          className="quick-filter-pill active"
+          onClick={() => onQuickFilterChange('contacted_follow_up')}
+        >
+          Contacted &amp; follow-up <b>{filterCounts.contacted_follow_up}</b>
+        </button>
+      )}
       <button
         type="button"
         className={`quick-filter-pill ${quickFilter === 'follow_ups' ? 'active' : ''}`}
