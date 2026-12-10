@@ -30,6 +30,9 @@ const {
 } = leadFilters;
 
 const appSource = fs.readFileSync(path.join(repoRoot, "src/App.tsx"), "utf8");
+const dashboardViewSource = fs.readFileSync(path.join(repoRoot, "src/components/dashboard/DashboardView.tsx"), "utf8");
+const dashboardKpiSource = fs.readFileSync(path.join(repoRoot, "src/components/dashboard/DashboardKpiGrid.tsx"), "utf8");
+const leadsViewSource = fs.readFileSync(path.join(repoRoot, "src/components/leads/LeadsView.tsx"), "utf8");
 
 let passed = 0;
 let failed = 0;
@@ -232,36 +235,45 @@ await test("6. New leads are included in Leads Active quick filter but excluded 
 });
 
 await test("7. Dashboard cards drill down to matching filters and App.tsx preserves Leads Active quick filter", () => {
-  // Dashboard New / Uncontacted Leads card & navigation
-  assert.match(appSource, /label:\s*'New \/ Uncontacted Leads'/);
-  assert.match(appSource, /note:\s*'Awaiting first status update'/);
-  assert.match(appSource, /onClick:\s*\(\)\s*=>\s*onNavigateFilteredLeads\('new'\)/);
+  // DashboardView wires shared filter helpers and passes attendance widget slot for non-admins
+  assert.match(dashboardViewSource, /computeLeadQuickFilterCounts\(leads, isFollowUpDue\)/);
+  assert.match(dashboardViewSource, /countDashboardActiveLeads\(leads\)/);
+  assert.match(dashboardViewSource, /\{!isAdmin && attendanceWidget\}/);
+  assert.match(appSource, /<DashboardView[\s\S]*?onNavigateFilteredLeads=\{handleNavigateToLeads\}/);
+  assert.match(appSource, /attendanceWidget=\{!isAdmin \? <DashboardAttendanceWidget profile=\{profile\} \/> : null\}/);
 
-  // Dashboard Total Active card uses countDashboardActiveLeads and navigates to 'contacted_follow_up'
-  assert.match(appSource, /countDashboardActiveLeads\(leads\)/);
+  // DashboardKpiGrid defines all 4 KPI cards with exact labels, notes, and target filters
   assert.match(
-    appSource,
-    /label:\s*'Total active leads'[\s\S]*?note:\s*'Contacted & follow-up'[\s\S]*?onClick:\s*\(\)\s*=>\s*onNavigateFilteredLeads\('contacted_follow_up'\)/,
+    dashboardKpiSource,
+    /label:\s*'New \/ Uncontacted Leads'[\s\S]*?note:\s*'Awaiting first status update'[\s\S]*?filter:\s*'new'/,
   );
+  assert.match(
+    dashboardKpiSource,
+    /label:\s*'Total active leads'[\s\S]*?note:\s*'Contacted & follow-up'[\s\S]*?filter:\s*'contacted_follow_up'/,
+  );
+  assert.match(dashboardKpiSource, /onNavigateFilteredLeads\(filter\)/);
 
-  // LeadsPage keeps 'active' quick filter and renders the active 'contacted_follow_up' drill-down pill
-  assert.match(appSource, /quickFilter === 'active' \? 'active' : ''/);
-  assert.match(appSource, /Active leads <b>\{filterCounts\.active\}<\/b>/);
-  assert.match(appSource, /quickFilter === 'contacted_follow_up' &&/);
-  assert.match(appSource, /Contacted &amp; follow-up <b>\{filterCounts\.contacted_follow_up\}<\/b>/);
+  // LeadsView keeps 'active' quick filter and renders the active 'contacted_follow_up' drill-down pill
+  assert.match(appSource, /<LeadsView[\s\S]*?quickFilter=\{leadQuickFilter\}[\s\S]*?onQuickFilterChange=\{setLeadQuickFilter\}/);
+  assert.match(leadsViewSource, /quickFilter === 'active' \? 'active' : ''/);
+  assert.match(leadsViewSource, /Active leads[\s\S]*?\{filterCounts\.active\}/);
+  assert.match(leadsViewSource, /quickFilter === 'contacted_follow_up' &&/);
+  assert.match(leadsViewSource, /Contacted &amp; follow-up[\s\S]*?\{filterCounts\.contacted_follow_up\}/);
 
-  // LeadsPage New / Uncontacted quick filter uses 'new' key and shared helpers
-  assert.match(appSource, /quickFilter === 'new' \? 'active' : ''/);
-  assert.match(appSource, /onClick=\{\(\) => onQuickFilterChange\('new'\)\}/);
-  assert.match(appSource, /New \/ Uncontacted Leads <b>\{filterCounts\.new\}<\/b>/);
-  assert.match(appSource, /computeLeadQuickFilterCounts\(leads, isFollowUpDue\)/);
-  assert.match(appSource, /matchesLeadQuickFilter\(lead, quickFilter, isFollowUpDue\)/);
+  // LeadsView New / Uncontacted quick filter uses 'new' key and shared helpers
+  assert.match(leadsViewSource, /quickFilter === 'new' \? 'active' : ''/);
+  assert.match(leadsViewSource, /onClick=\{\(\) => onQuickFilterChange\('new'\)\}/);
+  assert.match(leadsViewSource, /New \/ Uncontacted Leads[\s\S]*?\{filterCounts\.new\}/);
+  assert.match(leadsViewSource, /computeLeadQuickFilterCounts\(leads, isFollowUpDue\)/);
+  assert.match(leadsViewSource, /matchesLeadQuickFilter\(lead, quickFilter, isFollowUpDue\)/);
 
-  // No stale 'today' quick filter key or old labels
-  assert.doesNotMatch(appSource, /Today's new/);
-  assert.doesNotMatch(appSource, /onNavigateFilteredLeads\('today'\)/);
-  assert.doesNotMatch(appSource, /onQuickFilterChange\('today'\)/);
-  assert.doesNotMatch(appSource, /quickFilter === 'today'/);
+  // No stale 'today' quick filter key or old labels across Dashboard, Leads, or App
+  for (const src of [appSource, dashboardViewSource, dashboardKpiSource, leadsViewSource]) {
+    assert.doesNotMatch(src, /Today's new/);
+    assert.doesNotMatch(src, /onNavigateFilteredLeads\('today'\)/);
+    assert.doesNotMatch(src, /onQuickFilterChange\('today'\)/);
+    assert.doesNotMatch(src, /quickFilter === 'today'/);
+  }
 
   // Existing date helpers preserved intact
   assert.match(appSource, /function isReceivedToday\(/);

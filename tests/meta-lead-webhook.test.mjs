@@ -901,7 +901,7 @@ console.log("PASS 18: Form-specific service resolution replaces generic 'Meta Fo
   assert.match(webhookSrc, /function resolveLeadService\(/, "Webhook defines resolveLeadService");
   assert.match(webhookSrc, /custom_fields:\s*payload\.custom_fields/, "Webhook reads supported custom_fields container");
   assert.match(webhookSrc, /answers:\s*payload\.answers/, "Webhook reads supported answers container");
-  assert.match(webhookSrc, /--- Form Responses ---/, "Webhook formats custom answers under Form Responses section");
+  assert.match(webhookSrc, /meta_form_responses:\s*metaFormResponses/, "Webhook stores structured custom answers in meta_form_responses");
   assert.doesNotMatch(webhookSrc, /key\.includes\("service"\)/, "Webhook must not swallow arbitrary custom questions containing 'service'");
   assert.doesNotMatch(webhookSrc, /Object\.entries\(payload\)/, "Webhook must never iterate arbitrary top-level payload keys");
 }

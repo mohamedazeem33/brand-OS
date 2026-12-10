@@ -1,0 +1,1099 @@
+/* ==========================================================================
+   CRM Dashboard — Scoped Light-Theme SaaS Styles (.crm-dash & .topbar-dashboard)
+   Aligned with the approved visual reference and strictly isolated from
+   all other CRM pages and global index.css rules.
+   ========================================================================== */
+
+/* Scoped Dashboard Topbar Colour Alignment (applied only when page === 'dashboard') */
+.topbar.topbar-dashboard {
+  background: #f5f7f9;
+  border-bottom-color: #e6ebf1;
+}
+
+.topbar.topbar-dashboard .menu-button {
+  color: #475569;
+  transition: color 0.15s ease;
+}
+
+.topbar.topbar-dashboard .menu-button:hover {
+  color: #0f172a;
+}
+
+.topbar.topbar-dashboard .breadcrumb {
+  color: #64748b;
+}
+
+.topbar.topbar-dashboard .breadcrumb i {
+  color: #cbd5e1;
+}
+
+.topbar.topbar-dashboard .breadcrumb strong {
+  color: #0f172a;
+  font-weight: 600;
+}
+
+.topbar.topbar-dashboard .date-label {
+  color: #64748b;
+}
+
+.topbar.topbar-dashboard .icon-button {
+  color: #475569;
+  transition: color 0.15s ease;
+}
+
+.topbar.topbar-dashboard .icon-button:hover {
+  color: #0f172a;
+}
+
+.topbar.topbar-dashboard .icon-button i {
+  background: #16a34a;
+}
+
+.topbar.topbar-dashboard .top-avatar {
+  background: #dcfce7;
+  color: #14532d;
+  border: 1px solid #bbf7d0;
+  font-weight: 700;
+}
+
+/* ==========================================================================
+   CRM Sidebar — Matched to Approved Dark-Navy Reference Mockup
+   Scoped strictly to .app-shell > .sidebar. Preserves existing layout width,
+   responsive drawer, navigation, Teamboard link, user profile, and sign-out
+   behaviour without touching index.css.
+   ========================================================================== */
+
+.app-shell > .sidebar {
+  background: #18222e;
+  border-right: 1px solid #233041;
+  color: #d8e1ec;
+  padding: 24px 14px 18px;
+}
+
+.app-shell > .sidebar .brand-lockup {
+  padding: 0 10px 22px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.app-shell > .sidebar .brand-lockup img {
+  width: 96px;
+  filter: invert(1);
+  object-fit: contain;
+}
+
+.app-shell > .sidebar .brand-lockup span {
+  margin-top: 10px;
+  color: #8b9cb3;
+  font: 500 10px 'DM Mono', monospace;
+  letter-spacing: 0.08em;
+}
+
+.app-shell > .sidebar nav {
+  padding-top: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.app-shell > .sidebar .nav-label {
+  margin: 0 10px 10px;
+  color: #7c8ea6;
+  font: 600 10.5px 'DM Mono', monospace;
+  letter-spacing: 0.09em;
+}
+
+.app-shell > .sidebar nav button {
+  border-left: 0;
+  border-radius: 10px;
+  padding: 10px 12px;
+  gap: 11px;
+  background: transparent;
+  color: #d8e1ec;
+  font-size: 13.5px;
+  font-weight: 500;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.app-shell > .sidebar nav button svg {
+  color: #9fb0c7;
+  flex-shrink: 0;
+  transition: color 0.15s ease;
+}
+
+.app-shell > .sidebar nav button b {
+  margin-left: auto;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+  font: 500 11px 'DM Mono', monospace;
+  line-height: 1.3;
+}
+
+.app-shell > .sidebar nav button:hover {
+  border-left-color: transparent;
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+}
+
+.app-shell > .sidebar nav button:hover svg {
+  color: #e2e8f0;
+}
+
+.app-shell > .sidebar nav button.active {
+  border-left-color: transparent;
+  background: #c8f1b5;
+  color: #14261c;
+  font-weight: 600;
+}
+
+.app-shell > .sidebar nav button.active svg {
+  color: #1f7a38;
+}
+
+.app-shell > .sidebar nav button.active b {
+  background: rgba(20, 38, 28, 0.12);
+  color: #14261c;
+}
+
+.app-shell > .sidebar nav button:focus-visible {
+  outline: 2px solid #c8f1b5;
+  outline-offset: -2px;
+}
+
+.app-shell > .sidebar .sidebar-bottom {
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.app-shell > .sidebar .sidebar-external-link {
+  border: 0;
+  border-left: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: #cbd5e1;
+  min-height: 40px;
+  padding: 9px 12px;
+  margin-bottom: 10px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.app-shell > .sidebar .sidebar-external-link svg {
+  color: #94a3b8;
+  transition: color 0.15s ease;
+}
+
+.app-shell > .sidebar .sidebar-external-link:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+}
+
+.app-shell > .sidebar .sidebar-external-link:hover svg {
+  color: #e2e8f0;
+}
+
+.app-shell > .sidebar .sidebar-external-link:focus-visible {
+  outline: 2px solid #c8f1b5;
+  outline-offset: -2px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+}
+
+.app-shell > .sidebar .user-chip {
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 14px 8px 10px;
+}
+
+.app-shell > .sidebar .user-chip .avatar {
+  background: #c8f1b5;
+  color: #14261c;
+  border: 0;
+  font-weight: 700;
+}
+
+.app-shell > .sidebar .user-chip strong {
+  color: #f8fafc;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.app-shell > .sidebar .user-chip span {
+  color: #8b9cb3;
+  font-size: 10.5px;
+}
+
+.app-shell > .sidebar .user-chip > svg {
+  color: #8b9cb3;
+}
+
+.app-shell > .sidebar .signout {
+  width: 100%;
+  border-radius: 8px;
+  padding: 9px 10px;
+  color: #ef6b6b;
+  font-size: 13px;
+  font-weight: 500;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.app-shell > .sidebar .signout:hover {
+  background: rgba(239, 107, 107, 0.12);
+  color: #fca5a5;
+}
+
+.app-shell > .sidebar .signout:focus-visible {
+  outline: 2px solid #ef6b6b;
+  outline-offset: -2px;
+}
+
+@media (max-width: 680px) {
+  .app-shell > .sidebar.open {
+    box-shadow: 4px 0 28px rgba(15, 23, 42, 0.35);
+  }
+}
+
+.crm-dash {
+  background: #f5f7f9;
+  min-height: calc(100vh - 81px);
+  color: #111827;
+}
+
+.crm-dash-inner {
+  max-width: 1380px;
+  margin: 0 auto;
+  padding: 26px 36px 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+/* ==========================================================================
+   Welcome Header
+   ========================================================================== */
+
+.crm-dash-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+}
+
+.crm-dash-header-copy {
+  min-width: 0;
+}
+
+.crm-dash-eyebrow-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 12px;
+  margin-bottom: 10px;
+  border-radius: 999px;
+  background: #e3f3dc;
+  color: #2b6b2f;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  line-height: 1.3;
+}
+
+.crm-dash-title {
+  margin: 0;
+  color: #111827;
+  font-size: clamp(26px, 2.8vw, 34px);
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: -0.025em;
+}
+
+.crm-dash-subtitle {
+  margin: 6px 0 0;
+  color: #64748b;
+  font-size: 15px;
+  font-weight: 400;
+  line-height: 1.45;
+}
+
+.crm-dash-primary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 0;
+  border-radius: 10px;
+  background: #2e8b3c;
+  color: #ffffff;
+  padding: 12px 22px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(46, 139, 60, 0.22);
+  transition: background 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.crm-dash-primary-btn:hover {
+  background: #257331;
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px -4px rgba(46, 139, 60, 0.34);
+}
+
+.crm-dash-primary-btn:focus-visible {
+  outline: 2px solid #2e8b3c;
+  outline-offset: 2px;
+}
+
+/* ==========================================================================
+   KPI Cards — 4 Horizontal Cards with Left Circle Icon & Right Chevron
+   ========================================================================== */
+
+.crm-dash-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.crm-dash-kpi-card {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  min-width: 0;
+  padding: 18px 16px 16px 18px;
+  background: #ffffff;
+  border: 1px solid #e6ebf1;
+  border-radius: 16px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+  cursor: pointer;
+  text-align: left;
+  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.crm-dash-kpi-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 24px -8px rgba(15, 23, 42, 0.1);
+}
+
+.crm-dash-kpi-card:focus-visible {
+  outline: 2px solid #2e8b3c;
+  outline-offset: 2px;
+}
+
+.crm-dash-kpi-card.accent-green:hover { border-color: #86efac; }
+.crm-dash-kpi-card.accent-blue:hover { border-color: #93c5fd; }
+.crm-dash-kpi-card.accent-orange:hover { border-color: #fdba74; }
+.crm-dash-kpi-card.accent-purple:hover { border-color: #c4b5fd; }
+
+.crm-dash-kpi-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.crm-dash-kpi-card.accent-green .crm-dash-kpi-icon {
+  background: #dcfce7;
+  color: #2e8b3c;
+}
+
+.crm-dash-kpi-card.accent-blue .crm-dash-kpi-icon {
+  background: #dbeafe;
+  color: #2563eb;
+}
+
+.crm-dash-kpi-card.accent-orange .crm-dash-kpi-icon {
+  background: #fef3c7;
+  color: #d97706;
+}
+
+.crm-dash-kpi-card.accent-purple .crm-dash-kpi-icon {
+  background: #ede9fe;
+  color: #7c3aed;
+}
+
+.crm-dash-kpi-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.crm-dash-kpi-label {
+  color: #1e293b;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.crm-dash-kpi-value {
+  display: block;
+  margin-top: 6px;
+  color: #0f172a;
+  font-size: 31px;
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+}
+
+.crm-dash-kpi-note {
+  display: block;
+  margin-top: 7px;
+  color: #64748b;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.crm-dash-kpi-chevron {
+  align-self: flex-end;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: #f1f5f9;
+  color: #475569;
+  transition: background 0.16s ease, color 0.16s ease, transform 0.16s ease;
+}
+
+.crm-dash-kpi-card:hover .crm-dash-kpi-chevron {
+  background: #e2e8f0;
+  color: #0f172a;
+  transform: translateX(2px);
+}
+
+/* ==========================================================================
+   Main 2-Column Content Area (Wider Left Activity, Narrower Right Sources)
+   ========================================================================== */
+
+.crm-dash-grid {
+  display: grid;
+  grid-template-columns: 1.62fr 1fr;
+  gap: 18px;
+  align-items: stretch;
+}
+
+.crm-dash-card {
+  background: #ffffff;
+  border: 1px solid #e6ebf1;
+  border-radius: 16px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+  overflow: hidden;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.crm-dash-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 22px 15px;
+  border-bottom: 1px solid #f1f5f9;
+}
+
+.crm-dash-card-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.crm-dash-card-title-icon {
+  display: grid;
+  place-items: center;
+  color: #2e8b3c;
+  flex-shrink: 0;
+}
+
+.crm-dash-card-title {
+  margin: 0;
+  color: #111827;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+.crm-dash-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #2e8b3c;
+  padding: 5px 8px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.crm-dash-link-btn:hover {
+  background: #f0fdf4;
+  color: #1f6b2b;
+}
+
+.crm-dash-link-btn:focus-visible {
+  outline: 2px solid #2e8b3c;
+  outline-offset: 2px;
+}
+
+/* ==========================================================================
+   Recent Lead Activity (3-column rows: Lead | Status Pill | Date)
+   ========================================================================== */
+
+.crm-dash-activity-list {
+  padding: 4px 22px 10px;
+}
+
+.crm-dash-activity-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 108px 84px;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid #f1f5f9;
+}
+
+.crm-dash-activity-row:last-child {
+  border-bottom: 0;
+}
+
+.crm-dash-activity-lead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.crm-dash-avatar {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  font-size: 12.5px;
+  font-weight: 700;
+  background: #eef2f6;
+  color: #334155;
+}
+
+.crm-dash-avatar.status-new {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.crm-dash-avatar.status-contacted {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.crm-dash-avatar.status-follow_up {
+  background: #ede9fe;
+  color: #6d28d9;
+}
+
+.crm-dash-avatar.status-converted {
+  background: #d1fae5;
+  color: #047857;
+}
+
+.crm-dash-avatar.status-lost {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.crm-dash-activity-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.crm-dash-activity-name {
+  display: block;
+  color: #111827;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.crm-dash-activity-meta {
+  display: block;
+  margin-top: 2px;
+  color: #64748b;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.crm-dash-activity-meta i {
+  margin: 0 5px;
+  font-style: normal;
+  color: #94a3b8;
+}
+
+.crm-dash-activity-status {
+  display: flex;
+  justify-content: center;
+}
+
+.crm-dash-status-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.crm-dash-status-pill.new {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.crm-dash-status-pill.contacted {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.crm-dash-status-pill.follow_up {
+  background: #ffedd5;
+  color: #c2410c;
+}
+
+.crm-dash-status-pill.converted {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.crm-dash-status-pill.lost {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.crm-dash-status-pill.unqualified {
+  background: #f1f5f9;
+  color: #64748b;
+}
+
+.crm-dash-activity-date {
+  color: #64748b;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.crm-dash-empty {
+  min-height: 220px;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  padding: 28px 20px;
+  text-align: center;
+}
+
+.crm-dash-empty-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  background: #f1f5f9;
+  color: #64748b;
+}
+
+.crm-dash-empty h3 {
+  margin: 4px 0 0;
+  color: #111827;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.crm-dash-empty p {
+  margin: 0;
+  color: #64748b;
+  font-size: 13px;
+}
+
+/* ==========================================================================
+   Lead Sources (Single-line Label | Horizontal Pill Bar | Count)
+   ========================================================================== */
+
+.crm-dash-source-list {
+  padding: 18px 22px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  flex: 1;
+}
+
+.crm-dash-source-row {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr) 32px;
+  align-items: center;
+  gap: 14px;
+}
+
+.crm-dash-source-label {
+  color: #1e293b;
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.crm-dash-bar-track {
+  width: 100%;
+  height: 11px;
+  border-radius: 999px;
+  background: #edf2f7;
+  overflow: hidden;
+}
+
+.crm-dash-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.35s ease;
+}
+
+.crm-dash-bar-fill.bar-meta { background: #52b748; }
+.crm-dash-bar-fill.bar-referral { background: #5ea1f2; }
+.crm-dash-bar-fill.bar-phone { background: #a78bfa; }
+.crm-dash-bar-fill.bar-other { background: #94a3b8; }
+
+.crm-dash-source-count {
+  color: #0f172a;
+  font-size: 14px;
+  font-weight: 700;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.crm-dash-source-footer-wrap {
+  padding: 4px 20px 20px;
+}
+
+.crm-dash-source-callout {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #f1f8ef;
+  border: 1px solid #e1f0dc;
+  color: #334155;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.crm-dash-source-callout-icon {
+  color: #2e8b3c;
+  flex-shrink: 0;
+}
+
+/* ==========================================================================
+   Bottom CTA Banner (Subtle Green Gradient + Solid Emerald Button)
+   ========================================================================== */
+
+.crm-dash-cta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 18px 24px;
+  border-radius: 16px;
+  background: linear-gradient(135deg, #e9f5e3 0%, #f1f9ed 55%, #e3f2dc 100%);
+  border: 1px solid #d6ebd0;
+}
+
+.crm-dash-cta-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.crm-dash-cta-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: rgba(46, 139, 60, 0.12);
+  color: #2b6b2f;
+  flex-shrink: 0;
+}
+
+.crm-dash-cta-eyebrow {
+  margin: 0 0 2px;
+  color: #2b6b2f;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.crm-dash-cta-title {
+  margin: 0;
+  color: #111827;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+.crm-dash-cta-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 0;
+  border-radius: 10px;
+  background: #2e8b3c;
+  color: #ffffff;
+  padding: 12px 20px;
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(46, 139, 60, 0.22);
+  transition: background 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.crm-dash-cta-btn:hover {
+  background: #257331;
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px -4px rgba(46, 139, 60, 0.34);
+}
+
+.crm-dash-cta-btn:focus-visible {
+  outline: 2px solid #2e8b3c;
+  outline-offset: 2px;
+}
+
+/* ==========================================================================
+   Scoped Cosmetic Integration for Non-Admin DashboardAttendanceWidget
+   Preserves all DOM structure, GPS telemetry, and behaviour unchanged.
+   ========================================================================== */
+
+.crm-dash .attendance-widget-card {
+  background: #ffffff;
+  border: 1px solid #e6ebf1;
+  border-radius: 16px;
+  padding: 20px 22px;
+  margin-bottom: 0;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+}
+
+.crm-dash .attendance-widget-header {
+  border-bottom-color: #f1f5f9;
+  padding-bottom: 14px;
+  margin-bottom: 16px;
+}
+
+.crm-dash .attendance-widget-title-group h2 {
+  color: #111827;
+  font-size: 17px;
+  letter-spacing: -0.015em;
+}
+
+.crm-dash .attendance-widget-title-group p {
+  color: #64748b;
+}
+
+.crm-dash .attendance-status-box {
+  background: #f8fafc;
+  border-color: #e2e8f0;
+  border-radius: 12px;
+}
+
+.crm-dash .attendance-status-icon-wrap.active {
+  background: #dcfce7;
+  color: #2e8b3c;
+}
+
+.crm-dash .attendance-status-details strong {
+  color: #111827;
+}
+
+.crm-dash .attendance-status-details span {
+  color: #64748b;
+}
+
+.crm-dash .attendance-btn-checkin {
+  background: #2e8b3c;
+  color: #ffffff;
+  border-radius: 10px;
+  font-weight: 600;
+}
+
+.crm-dash .attendance-btn-checkin:hover:not(:disabled) {
+  background: #257331;
+}
+
+.crm-dash .attendance-btn-checkout {
+  background: #ffffff;
+  color: #111827;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  font-weight: 600;
+}
+
+.crm-dash .attendance-btn-checkout:hover:not(:disabled) {
+  background: #f1f5f9;
+  border-color: #94a3b8;
+}
+
+.crm-dash .gps-telemetry-panel {
+  border-radius: 12px;
+  border-color: #e2e8f0;
+  background: #f8fafc;
+}
+
+/* ==========================================================================
+   Responsive Breakpoints (Desktop 1440px, Tablet 820px, Mobile 375px)
+   ========================================================================== */
+
+@media (max-width: 1180px) {
+  .crm-dash-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 960px) {
+  .crm-dash-inner {
+    padding: 24px 24px 36px;
+  }
+
+  .crm-dash-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 680px) {
+  .crm-dash {
+    min-height: calc(100vh - 70px);
+  }
+
+  .crm-dash-inner {
+    padding: 18px 16px 36px;
+    gap: 16px;
+  }
+
+  .crm-dash-header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 14px;
+  }
+
+  .crm-dash-primary-btn {
+    width: 100%;
+    padding: 13px 16px;
+  }
+
+  .crm-dash-kpi-grid {
+    gap: 12px;
+  }
+
+  .crm-dash-kpi-card {
+    padding: 15px 14px;
+    gap: 12px;
+  }
+
+  .crm-dash-kpi-icon {
+    width: 38px;
+    height: 38px;
+  }
+
+  .crm-dash-kpi-value {
+    font-size: 26px;
+  }
+
+  .crm-dash-card-header {
+    padding: 16px;
+  }
+
+  .crm-dash-activity-list {
+    padding: 4px 16px 8px;
+  }
+
+  .crm-dash-activity-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 6px;
+  }
+
+  .crm-dash-activity-status {
+    justify-content: flex-end;
+  }
+
+  .crm-dash-activity-date {
+    grid-column: 2;
+    font-size: 11.5px;
+  }
+
+  .crm-dash-source-list {
+    padding: 16px;
+    gap: 16px;
+  }
+
+  .crm-dash-source-row {
+    grid-template-columns: 78px minmax(0, 1fr) 28px;
+    gap: 10px;
+  }
+
+  .crm-dash-source-footer-wrap {
+    padding: 2px 16px 16px;
+  }
+
+  .crm-dash-cta {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 18px 16px;
+    gap: 14px;
+  }
+
+  .crm-dash-cta-btn {
+    width: 100%;
+  }
+
+  .crm-dash .attendance-widget-card {
+    padding: 16px;
+  }
+
+  .crm-dash .attendance-widget-header {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .crm-dash .attendance-actions-group {
+    justify-content: stretch;
+  }
+
+  .crm-dash .attendance-btn-checkin,
+  .crm-dash .attendance-btn-checkout {
+    flex: 1;
+    justify-content: center;
+  }
+}
+
+@media (max-width: 480px) {
+  .crm-dash-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+}

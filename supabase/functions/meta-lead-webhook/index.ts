@@ -355,7 +355,39 @@ function formatFieldValues(raw: unknown): string {
   return "";
 }
 
-function parseFieldContainer(container: unknown, allowJsonString = true): Array<{ label: string; value: string }> {
+function extractFieldValuesArray(raw: unknown): string[] {
+  if (raw === null || raw === undefined) return [];
+  if (Array.isArray(raw)) {
+    const out: string[] = [];
+    for (const item of raw) {
+      for (const v of extractFieldValuesArray(item)) {
+        if (!out.includes(v)) out.push(v);
+      }
+    }
+    return out;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    return trimmed ? [trimmed] : [];
+  }
+  if (typeof raw === "number" || typeof raw === "boolean") {
+    return [String(raw)];
+  }
+  if (typeof raw === "object") {
+    const parts: string[] = [];
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      const formatted = formatFieldValues(v);
+      if (formatted) parts.push(`${k}: ${formatted}`);
+    }
+    return parts;
+  }
+  return [];
+}
+
+function parseFieldContainer(
+  container: unknown,
+  allowJsonString = true,
+): Array<{ label: string; value: string; values: string[] }> {
   if (container === null || container === undefined) return [];
 
   if (typeof container === "string") {
@@ -370,7 +402,7 @@ function parseFieldContainer(container: unknown, allowJsonString = true): Array<
     }
   }
 
-  const entries: Array<{ label: string; value: string }> = [];
+  const entries: Array<{ label: string; value: string; values: string[] }> = [];
 
   if (Array.isArray(container)) {
     for (const item of container) {
@@ -382,10 +414,12 @@ function parseFieldContainer(container: unknown, allowJsonString = true): Array<
       if (!rawLabel) continue;
       const label = rawLabel.trim();
 
-      const value = formatFieldValues(obj.values) || formatFieldValues(obj.value);
+      const rawSource = obj.values !== undefined ? obj.values : obj.value;
+      const values = extractFieldValuesArray(rawSource);
+      const value = values.join(", ");
       if (!value) continue;
 
-      entries.push({ label, value });
+      entries.push({ label, value, values });
     }
     return entries;
   }
@@ -394,9 +428,10 @@ function parseFieldContainer(container: unknown, allowJsonString = true): Array<
     for (const [rawKey, rawVal] of Object.entries(container as Record<string, unknown>)) {
       const label = rawKey.trim();
       if (!label) continue;
-      const value = formatFieldValues(rawVal);
+      const values = extractFieldValuesArray(rawVal);
+      const value = values.join(", ");
       if (!value) continue;
-      entries.push({ label, value });
+      entries.push({ label, value, values });
     }
   }
 
@@ -411,11 +446,12 @@ function extractFromFieldContainers(containers: Array<unknown>) {
   let email = "";
   let service = "";
   const unmapped: string[] = [];
+  const structuredResponses: Array<{ label: string; values: string[] }> = [];
   const seenUnmapped = new Set<string>();
 
   for (const container of containers) {
     const entries = parseFieldContainer(container);
-    for (const { label, value } of entries) {
+    for (const { label, value, values } of entries) {
       const key = label.toLowerCase().replace(/[\s-]+/g, "_");
 
       if (["full_name", "name"].includes(key)) {
@@ -437,6 +473,7 @@ function extractFromFieldContainers(containers: Array<unknown>) {
             if (!seenUnmapped.has(dedupeKey)) {
               seenUnmapped.add(dedupeKey);
               unmapped.push(`${label}: ${value}`);
+              structuredResponses.push({ label, values });
             }
           }
         }
@@ -445,6 +482,7 @@ function extractFromFieldContainers(containers: Array<unknown>) {
         if (!seenUnmapped.has(dedupeKey)) {
           seenUnmapped.add(dedupeKey);
           unmapped.push(`${label}: ${value}`);
+          structuredResponses.push({ label, values });
         }
       }
     }
@@ -454,7 +492,7 @@ function extractFromFieldContainers(containers: Array<unknown>) {
     name = [firstName, lastName].filter(Boolean).join(" ").trim();
   }
 
-  return { name, phone, email, service, unmapped };
+  return { name, phone, email, service, unmapped, structuredResponses };
 }
 
 function resolveLeadService(
@@ -859,14 +897,22 @@ Deno.serve(async (req: Request) => {
       const explicitService = (job.service || "").trim();
       let extractedService = "";
       const unmappedFields: string[] = [];
+      const structuredMetaResponses: Array<{ label: string; values: string[] }> = [];
       const seenUnmapped = new Set<string>();
 
-      const appendUnmapped = (entries: string[]) => {
-        for (const entry of entries) {
+      const appendUnmapped = (
+        entries: string[],
+        structuredEntries: Array<{ label: string; values: string[] }> = [],
+      ) => {
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i];
           const dedupeKey = entry.toLowerCase();
           if (!seenUnmapped.has(dedupeKey)) {
             seenUnmapped.add(dedupeKey);
             unmappedFields.push(entry);
+            if (structuredEntries[i]) {
+              structuredMetaResponses.push(structuredEntries[i]);
+            }
           }
         }
       };
@@ -877,7 +923,7 @@ Deno.serve(async (req: Request) => {
         if (!leadPhone) leadPhone = extracted.phone;
         if (!leadEmail && extracted.email) leadEmail = extracted.email.toLowerCase();
         if (!extractedService && extracted.service) extractedService = extracted.service;
-        appendUnmapped(extracted.unmapped);
+        appendUnmapped(extracted.unmapped, extracted.structuredResponses);
       }
 
       if ((!leadName || !leadPhone) && job.leadgen_id) {
@@ -906,7 +952,7 @@ Deno.serve(async (req: Request) => {
         if (!leadPhone) leadPhone = extracted.phone;
         if (!leadEmail && extracted.email) leadEmail = extracted.email.toLowerCase();
         if (!extractedService && extracted.service) extractedService = extracted.service;
-        appendUnmapped(extracted.unmapped);
+        appendUnmapped(extracted.unmapped, extracted.structuredResponses);
       }
 
       if (!leadName) {
@@ -946,38 +992,24 @@ Deno.serve(async (req: Request) => {
         receivedAt = new Date().toISOString();
       }
 
-      // Compile Notes with Meta Context (Never logs PII)
-      const notesParts: string[] = [];
-      if (job.notes && typeof job.notes === "string" && job.notes.trim()) {
-        notesParts.push(job.notes.trim());
-      }
-
-      if (unmappedFields.length > 0) {
-        if (notesParts.length > 0) notesParts.push("");
-        notesParts.push("--- Form Responses ---");
-        notesParts.push(...unmappedFields);
-      }
-
-      const metaContext: string[] = [];
-      const formDisplayName = matchedForm.name || matchedForm.meta_form_name || job.form_name;
-      if (formDisplayName) metaContext.push(`Form: ${formDisplayName}`);
-      metaContext.push(`Form ID: ${job.form_id}`);
-      metaContext.push(`Page ID: ${TAHA_PAGE_ID}`);
-      if (formSpecialization) {
-        metaContext.push(`Specialization Pool: ${formSpecialization === "performance_marketing" ? "Performance Marketing" : "Personal Branding"}`);
-      }
-      if (job.campaign_name) metaContext.push(`Campaign: ${job.campaign_name}`);
-      if (job.campaign_id) metaContext.push(`Campaign ID: ${job.campaign_id}`);
-      if (job.ad_name) metaContext.push(`Ad: ${job.ad_name}`);
-      if (job.ad_id) metaContext.push(`Ad ID: ${job.ad_id}`);
-      if (job.adgroup_id) metaContext.push(`Adset ID: ${job.adgroup_id}`);
-
-      if (metaContext.length > 0) {
-        if (notesParts.length > 0) notesParts.push("");
-        notesParts.push("--- Meta Form Data ---");
-        notesParts.push(...metaContext);
-      }
-      const compiledNotes = notesParts.join("\n");
+      // Store structured Meta Form Responses separately from editable salesperson Internal Notes
+      const explicitJobNotes = job.notes && typeof job.notes === "string" ? job.notes.trim() : "";
+      const formDisplayName = matchedForm.name || matchedForm.meta_form_name || job.form_name || null;
+      const metaFormResponses: Record<string, unknown> = {
+        version: 1,
+        form_id: job.form_id || null,
+        form_name: formDisplayName,
+        page_id: TAHA_PAGE_ID,
+        specialization_pool: formSpecialization
+          ? (formSpecialization === "performance_marketing" ? "Performance Marketing" : "Personal Branding")
+          : null,
+        responses: structuredMetaResponses,
+      };
+      if (job.campaign_name) metaFormResponses.campaign_name = job.campaign_name;
+      if (job.campaign_id) metaFormResponses.campaign_id = job.campaign_id;
+      if (job.ad_name) metaFormResponses.ad_name = job.ad_name;
+      if (job.ad_id) metaFormResponses.ad_id = job.ad_id;
+      if (job.adgroup_id) metaFormResponses.adgroup_id = job.adgroup_id;
 
       // 4.85 Safe Manual-Lead Enrichment (7-day symmetric window + service compatibility + active status).
       // Enriches only when there is exactly one active, non-terminal manual lead matching
@@ -1027,15 +1059,18 @@ Deno.serve(async (req: Request) => {
 
           if (matchingManualLeads.length === 1) {
             const manualLead = matchingManualLeads[0];
-            const enrichedNotes = appendMetaNotesSafely(manualLead.notes, compiledNotes);
 
             // Preserve all sales workflow & history fields (assigned_to, status, follow_up_date,
-            // next_follow_up_at, qualification_status, created_at, created_by, call logs, clients).
+            // next_follow_up_at, qualification_status, notes, created_at, created_by, call logs, clients).
+            // Store structured Meta responses separately in `meta_form_responses` without touching salesperson notes.
             const updatePayload: Record<string, unknown> = {
               meta_lead_id: job.leadgen_id,
               source: "Meta Ads",
-              notes: enrichedNotes,
+              meta_form_responses: metaFormResponses,
             };
+            if (explicitJobNotes) {
+              updatePayload.notes = appendMetaNotesSafely(manualLead.notes, explicitJobNotes);
+            }
             if (!manualLead.email && leadEmail) {
               updatePayload.email = leadEmail;
             }
@@ -1175,7 +1210,8 @@ Deno.serve(async (req: Request) => {
         source: leadSource,
         service: leadService,
         status: "new",
-        notes: compiledNotes,
+        notes: explicitJobNotes,
+        meta_form_responses: metaFormResponses,
         received_at: receivedAt,
         meta_lead_id: job.leadgen_id,
         assigned_to: assignedTo,
