@@ -1,0 +1,102 @@
+/* ==========================================================================
+   BRAND OS CRM — Finance Page (Scoped Styles)
+   All selectors are strictly scoped under .topbar.topbar-finance and
+   .crm-finance*.
+   ========================================================================== */
+
+.topbar.topbar-finance {
+  background: #f6f8fb;
+  border-bottom: 1px solid #e6ebf1;
+}
+
+.topbar.topbar-finance .breadcrumb span {
+  color: #64748b;
+  font-weight: 500;
+}
+
+.topbar.topbar-finance .breadcrumb i {
+  color: #cbd5e1;
+}
+
+.topbar.topbar-finance .breadcrumb strong {
+  color: #0f172a;
+  font-weight: 700;
+}
+
+.topbar.topbar-finance .date-label {
+  color: #64748b;
+  font-weight: 500;
+}
+
+.topbar.topbar-finance .icon-button {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  color: #475569;
+  border-radius: 10px;
+}
+
+.topbar.topbar-finance .icon-button:hover {
+  background: #f8fafc;
+  color: #0f172a;
+}
+
+.topbar.topbar-finance .top-avatar {
+  background: #dcfce7;
+  color: #15803d;
+  border: 1px solid #bbf7d0;
+  font-weight: 700;
+}
+
+.crm-finance {
+  flex: 1;
+  min-height: calc(100vh - 68px);
+  background: #f6f8fb;
+  padding: 28px 32px 48px;
+  color: #0f172a;
+}
+
+.crm-finance-inner {
+  max-width: 1200px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.crm-finance-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.crm-finance-title {
+  margin: 0;
+  font-size: 32px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+  color: #0f172a;
+}
+
+.crm-finance-workspace {
+  min-height: clamp(360px, 58vh, 620px);
+  background: #ffffff;
+  border: 1px solid #e6ebf1;
+  border-radius: 16px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+
+@media (max-width: 720px) {
+  .crm-finance {
+    padding: 20px 16px 36px;
+  }
+
+  .crm-finance-title {
+    font-size: 26px;
+  }
+
+  .crm-finance-workspace {
+    min-height: 300px;
+    border-radius: 14px;
+  }
+}

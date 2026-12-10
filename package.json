@@ -9,7 +9,7 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.app.json",
-    "test": "node tests/meta-lead-webhook.test.mjs && node tests/team-admin-credentials.test.mjs && node tests/meta-form-manager.test.mjs && node tests/office-attendance.test.mjs && node tests/specialization-routing.test.mjs && node tests/manual-lead-enrichment.test.mjs && node tests/auth-signout.test.mjs && node tests/dashboard-lead-filters.test.mjs"
+    "test": "node tests/meta-lead-webhook.test.mjs && node tests/team-admin-credentials.test.mjs && node tests/meta-form-manager.test.mjs && node tests/office-attendance.test.mjs && node tests/specialization-routing.test.mjs && node tests/manual-lead-enrichment.test.mjs && node tests/auth-signout.test.mjs && node tests/dashboard-lead-filters.test.mjs && node tests/leads-modal-inline-status.test.mjs && node tests/meta-form-responses-separation.test.mjs && node tests/call-workflow-modal.test.mjs && node tests/clients-view-modal.test.mjs && node tests/lead-client-lifecycle-safeguards.test.mjs && node tests/attendance-view-modals.test.mjs && node tests/lead-archive-subviews.test.mjs && node tests/team-view-modals.test.mjs && node tests/settings-view.test.mjs && node tests/lead-notes-timeline.test.mjs && node tests/finance-view.test.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.57.4",

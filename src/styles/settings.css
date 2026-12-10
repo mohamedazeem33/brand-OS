@@ -1,0 +1,1016 @@
+/* ==========================================================================
+   BRAND OS CRM — Admin Settings Page & Modals (Scoped Styles)
+   All selectors are strictly scoped under .topbar.topbar-settings,
+   .crm-settings*, and .crm-settings-modal*.
+   ========================================================================== */
+
+.topbar.topbar-settings {
+  background: #f6f8fb;
+  border-bottom: 1px solid #e6ebf1;
+}
+
+.topbar.topbar-settings .breadcrumb span {
+  color: #64748b;
+  font-weight: 500;
+}
+
+.topbar.topbar-settings .breadcrumb i {
+  color: #cbd5e1;
+}
+
+.topbar.topbar-settings .breadcrumb strong {
+  color: #0f172a;
+  font-weight: 700;
+}
+
+.topbar.topbar-settings .date-label {
+  color: #64748b;
+  font-weight: 500;
+}
+
+.topbar.topbar-settings .icon-button {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  color: #475569;
+  border-radius: 10px;
+}
+
+.topbar.topbar-settings .icon-button:hover {
+  background: #f8fafc;
+  color: #0f172a;
+}
+
+.topbar.topbar-settings .top-avatar {
+  background: #dcfce7;
+  color: #15803d;
+  border: 1px solid #bbf7d0;
+  font-weight: 700;
+}
+
+/* Workspace */
+.crm-settings {
+  flex: 1;
+  min-height: calc(100vh - 68px);
+  background: #f6f8fb;
+  padding: 26px 32px 52px;
+  color: #0f172a;
+}
+
+.crm-settings-inner {
+  max-width: 1080px;
+  margin: 0 auto;
+}
+
+/* Header */
+.crm-settings-header {
+  margin-bottom: 20px;
+}
+
+.crm-settings-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: #dcfce7;
+  color: #15803d;
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+
+.crm-settings-title {
+  margin: 0;
+  font-size: 32px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+  color: #0f172a;
+}
+
+.crm-settings-subtitle {
+  margin: 6px 0 0;
+  font-size: 14px;
+  color: #64748b;
+  line-height: 1.45;
+}
+
+/* Segmented Tabs */
+.crm-settings-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px;
+  margin-bottom: 20px;
+  background: #ffffff;
+  border: 1px solid #e6ebf1;
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+
+.crm-settings-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #475569;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.crm-settings-tab:hover {
+  background: #f8fafc;
+  color: #0f172a;
+}
+
+.crm-settings-tab.active {
+  background: #0f172a;
+  color: #ffffff;
+}
+
+/* Alerts */
+.crm-settings-alert {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 15px;
+  margin-bottom: 18px;
+  border-radius: 12px;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+
+.crm-settings-alert.error {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+}
+
+.crm-settings-alert.success {
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  color: #166534;
+}
+
+.crm-settings-alert svg {
+  flex-shrink: 0;
+}
+
+/* White Cards */
+.crm-settings-card {
+  background: #ffffff;
+  border: 1px solid #e6ebf1;
+  border-radius: 16px;
+  padding: 24px 26px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+
+.crm-settings-card + .crm-settings-card {
+  margin-top: 18px;
+}
+
+.crm-settings-section-head {
+  padding-bottom: 16px;
+  margin-bottom: 20px;
+  border-bottom: 1px solid #edf2f7;
+}
+
+.crm-settings-section-head h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: #0f172a;
+  letter-spacing: -0.02em;
+}
+
+.crm-settings-section-head p {
+  margin: 4px 0 0;
+  font-size: 13.5px;
+  color: #64748b;
+  line-height: 1.45;
+}
+
+/* Loading State */
+.crm-settings-loading {
+  padding: 56px 24px;
+  text-align: center;
+  color: #64748b;
+}
+
+.crm-settings-spinner {
+  width: 28px;
+  height: 28px;
+  margin: 0 auto 12px;
+  border-radius: 50%;
+  border: 2.5px solid #e2e8f0;
+  border-top-color: #16a34a;
+  animation: crm-settings-spin 0.7s linear infinite;
+}
+
+@keyframes crm-settings-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Buttons */
+.crm-settings-primary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 38px;
+  padding: 0 18px;
+  border-radius: 10px;
+  border: 1px solid #16a34a;
+  background: #16a34a;
+  color: #ffffff;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 1px 2px rgba(22, 163, 74, 0.18);
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.crm-settings-primary-btn:hover:not(:disabled) {
+  background: #15803d;
+  border-color: #15803d;
+}
+
+.crm-settings-primary-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.crm-settings-secondary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 38px;
+  padding: 0 16px;
+  border-radius: 10px;
+  border: 1px solid #dce3ec;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.crm-settings-secondary-btn:hover:not(:disabled) {
+  background: #f8fafc;
+  border-color: #cbd5e1;
+}
+
+.crm-settings-secondary-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.crm-settings-danger-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 38px;
+  padding: 0 16px;
+  border-radius: 10px;
+  border: 1px solid #dc2626;
+  background: #dc2626;
+  color: #ffffff;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.crm-settings-danger-btn:hover:not(:disabled) {
+  background: #b91c1c;
+  border-color: #b91c1c;
+}
+
+.crm-settings-danger-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.crm-settings-text-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: transparent;
+  color: #475569;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 6px;
+}
+
+.crm-settings-text-btn:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.crm-settings-text-btn.danger {
+  color: #dc2626;
+}
+
+.crm-settings-text-btn.danger:hover {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+/* Logo Upload Row */
+.crm-settings-logo-box {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 18px;
+  margin-bottom: 22px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid #e6ebf1;
+  flex-wrap: wrap;
+}
+
+.crm-settings-logo-preview {
+  width: 88px;
+  height: 88px;
+  border-radius: 12px;
+  background: #0f172a;
+  border: 1px solid #e2e8f0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.crm-settings-logo-preview img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.crm-settings-logo-copy {
+  flex: 1;
+  min-width: 220px;
+}
+
+.crm-settings-logo-copy strong {
+  display: block;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: #0f172a;
+  margin-bottom: 4px;
+}
+
+.crm-settings-logo-copy p {
+  margin: 0 0 12px;
+  font-size: 12.5px;
+  color: #64748b;
+  line-height: 1.5;
+}
+
+.crm-settings-logo-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.crm-settings-staged-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #dcfce7;
+  color: #15803d;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.crm-settings-remove-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #fef2f2;
+  color: #b91c1c;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* Agency Form Grid */
+.crm-settings-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px 20px;
+}
+
+.crm-settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.crm-settings-field.full {
+  grid-column: 1 / -1;
+}
+
+.crm-settings-field label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.crm-settings-field input,
+.crm-settings-field select,
+.crm-settings-field textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #d5dde7;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 13.5px;
+  font-family: inherit;
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.crm-settings-field input:focus,
+.crm-settings-field select:focus,
+.crm-settings-field textarea:focus {
+  border-color: #16a34a;
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.1);
+}
+
+.crm-settings-field small {
+  font-size: 11.5px;
+  color: #64748b;
+  line-height: 1.4;
+}
+
+/* Profile Footer */
+.crm-settings-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-top: 24px;
+  padding-top: 18px;
+  border-top: 1px solid #edf2f7;
+}
+
+.crm-settings-unsaved {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #b45309;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.crm-settings-unsaved-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #d97706;
+}
+
+.crm-settings-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* Meta Form Registration Card */
+.crm-settings-meta-add-form {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.crm-settings-meta-add-inputs {
+  flex: 1;
+  min-width: 260px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.crm-settings-meta-add-row {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr 1fr;
+  gap: 10px;
+}
+
+.crm-settings-meta-input,
+.crm-settings-meta-select {
+  width: 100%;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid #d5dde7;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 13px;
+  font-family: inherit;
+  outline: none;
+}
+
+.crm-settings-meta-input:focus,
+.crm-settings-meta-select:focus {
+  border-color: #16a34a;
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.1);
+}
+
+.crm-settings-meta-select:disabled,
+.crm-settings-meta-input:disabled {
+  background: #f8fafc;
+  color: #94a3b8;
+  cursor: not-allowed;
+}
+
+.crm-settings-detect-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  width: fit-content;
+}
+
+.crm-settings-detect-pill.valid {
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  color: #15803d;
+}
+
+.crm-settings-detect-pill.invalid {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+}
+
+.crm-settings-detect-pill code {
+  font-family: 'DM Mono', monospace;
+  font-size: 12px;
+}
+
+.crm-settings-pool-warning {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.crm-settings-pool-warning svg {
+  flex-shrink: 0;
+  color: #d97706;
+}
+
+/* Approved Instant Forms List */
+.crm-settings-forms-head {
+  margin-bottom: 16px;
+}
+
+.crm-settings-forms-head h3 {
+  margin: 0 0 4px;
+  font-size: 16px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.crm-settings-forms-head p {
+  margin: 0;
+  font-size: 13px;
+  color: #64748b;
+}
+
+.crm-settings-forms-head code {
+  font-family: 'DM Mono', monospace;
+  font-size: 12px;
+  background: #f1f5f9;
+  color: #334155;
+  padding: 2px 6px;
+  border-radius: 5px;
+}
+
+.crm-settings-forms-empty {
+  padding: 36px 20px;
+  text-align: center;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  color: #64748b;
+  font-size: 13.5px;
+}
+
+.crm-settings-forms-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.crm-settings-form-row {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 15px 16px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid #e6ebf1;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.crm-settings-form-row:hover {
+  border-color: #cbd5e1;
+  background: #fafbfd;
+}
+
+.crm-settings-form-row-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.crm-settings-form-info {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  flex: 1;
+  min-width: 240px;
+}
+
+.crm-settings-form-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: #f1f5f9;
+  color: #475569;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.crm-settings-form-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.crm-settings-form-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.crm-settings-form-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.crm-settings-form-meta-name {
+  font-size: 12px;
+  color: #64748b;
+}
+
+.crm-settings-form-id-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 12px;
+  color: #64748b;
+  flex-wrap: wrap;
+}
+
+.crm-settings-form-id-meta code {
+  font-family: 'DM Mono', monospace;
+  font-size: 11.5px;
+  color: #334155;
+  background: #f1f5f9;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.crm-settings-rename-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.crm-settings-rename-input {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid #16a34a;
+  font-size: 13px;
+  color: #0f172a;
+  min-width: 200px;
+  outline: none;
+}
+
+.crm-settings-form-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.crm-settings-row-select {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid #d5dde7;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.crm-settings-row-select:disabled {
+  background: #f8fafc;
+  color: #94a3b8;
+  cursor: not-allowed;
+}
+
+.crm-settings-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.crm-settings-pill.active {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.crm-settings-pill.inactive {
+  background: #f1f5f9;
+  color: #64748b;
+}
+
+.crm-settings-pill.unverified {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.crm-settings-pill.pool {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.crm-settings-pill.legacy {
+  background: #f1f5f9;
+  color: #64748b;
+}
+
+.crm-settings-row-btn {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid #d5dde7;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.crm-settings-row-btn:hover:not(:disabled) {
+  background: #f8fafc;
+  border-color: #94a3b8;
+}
+
+.crm-settings-row-btn.primary {
+  background: #16a34a;
+  border-color: #16a34a;
+  color: #ffffff;
+}
+
+.crm-settings-row-btn.primary:hover:not(:disabled) {
+  background: #15803d;
+}
+
+.crm-settings-row-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.crm-settings-icon-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #475569;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.crm-settings-icon-btn:hover:not(:disabled) {
+  background: #f8fafc;
+  color: #0f172a;
+}
+
+.crm-settings-icon-btn.danger {
+  color: #dc2626;
+}
+
+.crm-settings-icon-btn.danger:hover:not(:disabled) {
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+
+.crm-settings-icon-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* Security Info Footer Card */
+.crm-settings-security-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  margin-top: 20px;
+  padding: 16px 18px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid #e6ebf1;
+}
+
+.crm-settings-security-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: #dcfce7;
+  color: #15803d;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.crm-settings-security-card h4 {
+  margin: 0 0 4px;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.crm-settings-security-card p {
+  margin: 0;
+  font-size: 12.5px;
+  color: #64748b;
+  line-height: 1.5;
+}
+
+/* ==========================================================================
+   Centred Settings Confirmation Modals (.crm-settings-modal*)
+   ========================================================================== */
+
+.crm-settings-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(15, 23, 42, 0.48);
+  backdrop-filter: blur(3px);
+}
+
+.crm-settings-modal {
+  width: min(100%, 440px);
+  padding: 24px 26px 26px;
+  background: #ffffff;
+  border: 1px solid #e6ebf1;
+  border-radius: 16px;
+  box-shadow: 0 24px 60px -12px rgba(15, 23, 42, 0.25), 0 8px 20px -6px rgba(15, 23, 42, 0.08);
+  color: #0f172a;
+}
+
+.crm-settings-modal-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: #fef2f2;
+  color: #dc2626;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 14px;
+}
+
+.crm-settings-modal h3 {
+  margin: 0 0 8px;
+  font-size: 18px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.crm-settings-modal p {
+  margin: 0 0 16px;
+  font-size: 13.5px;
+  color: #475569;
+  line-height: 1.5;
+}
+
+.crm-settings-modal-meta {
+  padding: 10px 12px;
+  margin-bottom: 16px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  font-size: 12.5px;
+  color: #334155;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.crm-settings-modal-meta code {
+  font-family: 'DM Mono', monospace;
+  font-size: 12px;
+}
+
+.crm-settings-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid #edf2f7;
+}
+
+@media (max-width: 860px) {
+  .crm-settings-meta-add-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 720px) {
+  .crm-settings {
+    padding: 18px 16px 36px;
+  }
+
+  .crm-settings-title {
+    font-size: 26px;
+  }
+
+  .crm-settings-card {
+    padding: 18px 16px;
+  }
+
+  .crm-settings-form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .crm-settings-modal-footer {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+}

@@ -419,8 +419,16 @@ console.log("Running Specialization-Based Lead Routing & Pool Round-Robin Tests.
   assert.match(teamAdminTs, /function secureCompare\(/);
 
   const appTsx = fs.readFileSync(path.join(repoRoot, "src/App.tsx"), "utf8");
-  assert.match(appTsx, /set_specialization/);
-  assert.match(appTsx, /set_meta_form_specialization/);
+  const teamViewTsx = fs.readFileSync(
+    path.join(repoRoot, "src/components/team/TeamView.tsx"),
+    "utf8"
+  );
+  const metaFormsTsx = fs.readFileSync(
+    path.join(repoRoot, "src/components/settings/MetaFormsSection.tsx"),
+    "utf8"
+  );
+  assert.match(teamViewTsx, /set_specialization/);
+  assert.match(metaFormsTsx, /set_meta_form_specialization/);
   assert.match(appTsx, /saveLead\s*=\s*async\s*\(\s*form:\s*LeadForm,\s*id\?:\s*string/);
 }
 console.log("PASS 0: Migration SQL, Edge Function, and UI source invariants verified");

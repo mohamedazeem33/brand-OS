@@ -748,16 +748,19 @@ console.log("PASS 7: [SIMULATION] Database trigger column protection (direct cli
 // TEST 8: [REGRESSION] Frontend HTTP Method (PATCH) & Employee Creation (POST)
 // ============================================================================
 {
-  const appSource = fs.readFileSync(path.join(repoRoot, "src", "App.tsx"), "utf8");
+  const metaFormsSource = fs.readFileSync(
+    path.join(repoRoot, "src", "components", "settings", "MetaFormsSection.tsx"),
+    "utf8"
+  );
   const invokeMatches = [
-    ...appSource.matchAll(/supabase\.functions\.invoke\('team-admin',\s*\{([\s\S]*?)\}\);/g),
+    ...metaFormsSource.matchAll(/supabase\.functions\.invoke\('team-admin',\s*\{([\s\S]*?)\}\);/g),
   ];
 
   // Confirm all six Meta Form Manager frontend invocations exist and explicitly pass method: 'PATCH'
   assert.equal(
     invokeMatches.length,
     6,
-    `Expected exactly 6 Meta Form Manager team-admin invocations in src/App.tsx, found ${invokeMatches.length}`
+    `Expected exactly 6 Meta Form Manager team-admin invocations in src/components/settings/MetaFormsSection.tsx, found ${invokeMatches.length}`
   );
 
   const expectedActions = [
