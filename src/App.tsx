@@ -535,7 +535,6 @@ function App() {
       }
       setSession(data.session);
       if (!data.session) {
-        pendingInviteRef.current = false;
         setProfile(null);
         setView('login');
       }
@@ -603,17 +602,18 @@ function App() {
   if (view === 'loading') return <div className="loading-screen"><div className="loading-mark">T</div><span>Loading workspace</span></div>;
   if (view === 'set_password') return <SetPassword email={inviteEmail} onDone={handlePasswordSetupComplete} agencyBranding={agencyBranding} />;
   if (view === 'invite_error') return <InviteError agencyBranding={agencyBranding} />;
-  if (view === 'login' || !session || !profile) return <Login error={authError} onError={setAuthError} agencyBranding={agencyBranding} />;
+  if (view === 'login' || !session || !profile) return <Login error={authError} onError={setAuthError} onBeforeSignIn={() => { pendingInviteRef.current = false; }} agencyBranding={agencyBranding} />;
   return <Workspace profile={profile} agencyBranding={agencyBranding} onAgencyBrandingChange={setAgencyBranding} onSignOut={handleSignOut} />;
 }
 
-function Login({ error, onError, agencyBranding }: { error: string; onError: (message: string) => void; agencyBranding: { agency_name: string; logo_url: string | null } }) {
+function Login({ error, onError, onBeforeSignIn, agencyBranding }: { error: string; onError: (message: string) => void; onBeforeSignIn?: () => void; agencyBranding: { agency_name: string; logo_url: string | null } }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const submit = async (event: FormEvent) => {
     event.preventDefault(); setLoading(true); onError('');
+    onBeforeSignIn?.();
     const { error: signInError } = await supabase.auth.signInWithPassword({ email, password });
     if (signInError) {
       const msg = signInError.message.toLowerCase();

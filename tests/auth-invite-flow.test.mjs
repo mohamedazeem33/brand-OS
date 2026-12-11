@@ -207,11 +207,15 @@ console.log("PASS 3: Expired and invalid invite error codes route to invite_erro
       }
       session = nextSession;
       if (!nextSession) {
-        pendingInvite = false;
         view = "login";
       } else {
         view = "workspace";
       }
+    };
+
+    const handleManualSignIn = (nextSession) => {
+      pendingInvite = false;
+      handleAuthEvent("SIGNED_IN", nextSession);
     };
 
     const handleAuthEvent = (event, nextSession) => {
@@ -235,6 +239,7 @@ console.log("PASS 3: Expired and invalid invite error codes route to invite_erro
     return {
       handleGetSession,
       handleAuthEvent,
+      handleManualSignIn,
       state: () => ({ view, session, inviteEmail, pendingInvite }),
     };
   }
@@ -247,6 +252,26 @@ console.log("PASS 3: Expired and invalid invite error codes route to invite_erro
     m.handleAuthEvent("SIGNED_IN", { user: { email: "new.hire@taha.in" } });
     assert.equal(m.state().view, "set_password");
     assert.equal(m.state().inviteEmail, "new.hire@taha.in");
+    assert.equal(m.state().pendingInvite, false);
+  }
+
+  // Scenario A2: getSession() resolves with null BEFORE invitation SIGNED_IN(session) arrives
+  {
+    const m = createAuthMachine({ pathname: "/auth/invite", hash: "#access_token=t&type=invite", search: "" });
+    m.handleGetSession(null);
+    assert.equal(m.state().pendingInvite, true, "getSession(null) must NOT clear pendingInvite while invite callback is processing");
+    m.handleAuthEvent("SIGNED_IN", { user: { email: "delayed.invite@taha.in" } });
+    assert.equal(m.state().view, "set_password", "Subsequent invitation SIGNED_IN must still route to set_password");
+    assert.equal(m.state().inviteEmail, "delayed.invite@taha.in");
+    assert.equal(m.state().pendingInvite, false);
+  }
+
+  // Scenario A3: Manual password sign-in after landing on /auth/invite without tokens routes to workspace
+  {
+    const m = createAuthMachine({ pathname: "/auth/invite", hash: "", search: "" });
+    m.handleGetSession(null);
+    m.handleManualSignIn({ user: { email: "manual.user@taha.in" } });
+    assert.equal(m.state().view, "workspace");
     assert.equal(m.state().pendingInvite, false);
   }
 
@@ -330,6 +355,17 @@ console.log("PASS 5: Successful password setup cleans URL; failed setup preserve
   assert.match(appSrc, /pendingInviteRef = useRef\(INITIAL_AUTH_CALLBACK\.isInviteCallback\)/);
   assert.match(appSrc, /shouldRouteToSetPassword\(/);
   assert.match(appSrc, /handlePasswordSetupComplete[\s\S]*?cleanAuthCallbackUrl\(\)[\s\S]*?setView\(session \? 'loading' : 'login'\)/);
+  // Ensure getSession() does NOT clear pendingInviteRef when data.session is null
+  assert.doesNotMatch(
+    appSrc,
+    /if \(!data\.session\) \{\s*pendingInviteRef\.current = false;/,
+    "getSession(null) must not prematurely clear pendingInviteRef before SIGNED_IN arrives",
+  );
+  assert.match(
+    appSrc,
+    /onBeforeSignIn=\{\(\) => \{ pendingInviteRef\.current = false; \}\}/,
+    "Manual password sign-in clears pendingInviteRef so ordinary login never enters set_password",
+  );
 }
 console.log("PASS 6: src/App.tsx wires synchronous invite capture, SetPassword routing, and workspace redirect");
 
