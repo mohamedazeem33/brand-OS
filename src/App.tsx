@@ -59,6 +59,11 @@ import {
 import { supabase } from '@/lib/supabase';
 import { TEAMBOARD_URL } from '@/config/externalApps';
 import { performLocalSignOut } from '@/lib/authSignOut';
+import {
+  cleanAuthCallbackUrl,
+  inspectAuthCallbackLocation,
+  shouldRouteToSetPassword,
+} from '@/lib/authInvite';
 import { type LeadQuickFilter } from '@/lib/leadFilters';
 import {
   executeInlineLeadStatusUpdate,
@@ -433,6 +438,12 @@ function isFollowUpDue(lead: Lead): boolean {
 
 type AuthView = 'loading' | 'login' | 'set_password' | 'invite_error' | 'workspace';
 
+// Capture invite/recovery URL fragment synchronously before Supabase clears window.location.hash.
+const INITIAL_AUTH_CALLBACK =
+  typeof window !== 'undefined'
+    ? inspectAuthCallbackLocation(window.location)
+    : { isInviteError: false, isInviteCallback: false, isRecoveryCallback: false };
+
 function App() {
   const [view, setView] = useState<AuthView>('loading');
   const [session, setSession] = useState<Awaited<ReturnType<typeof supabase.auth.getSession>>['data']['session']>(null);
@@ -467,13 +478,21 @@ function App() {
   }, []);
 
   const authEpochRef = useRef(0);
+  const pendingInviteRef = useRef(INITIAL_AUTH_CALLBACK.isInviteCallback);
 
   const resetLocalAuthState = (nextError = '') => {
     authEpochRef.current += 1;
+    pendingInviteRef.current = false;
     setSession(null);
     setProfile(null);
     setAuthError(nextError);
     setView('login');
+  };
+
+  const handlePasswordSetupComplete = () => {
+    pendingInviteRef.current = false;
+    cleanAuthCallbackUrl();
+    setView(session ? 'loading' : 'login');
   };
 
   const handleSignOut = async () => {
@@ -486,17 +505,34 @@ function App() {
 
   useEffect(() => {
     let mounted = true;
-    const params = new URLSearchParams(window.location.hash.slice(1));
-    const errCode = params.get('error_code') || new URLSearchParams(window.location.search).get('error_code');
-    if (errCode === '403' || errCode === '422' || errCode === '410') {
+    const liveCallback = inspectAuthCallbackLocation(window.location);
+    if (INITIAL_AUTH_CALLBACK.isInviteError || liveCallback.isInviteError) {
+      pendingInviteRef.current = false;
       setView('invite_error');
       return;
+    }
+
+    if (liveCallback.isInviteCallback) {
+      pendingInviteRef.current = true;
     }
 
     const initialEpoch = authEpochRef.current;
 
     supabase.auth.getSession().then(({ data }) => {
       if (!mounted || authEpochRef.current !== initialEpoch) return;
+      if (
+        shouldRouteToSetPassword({
+          authEvent: 'INITIAL_SESSION',
+          hasSession: Boolean(data.session),
+          pendingInvite: pendingInviteRef.current,
+        })
+      ) {
+        pendingInviteRef.current = false;
+        setSession(data.session);
+        setInviteEmail(data.session?.user?.email ?? '');
+        setView('set_password');
+        return;
+      }
       setSession(data.session);
       if (!data.session) {
         setProfile(null);
@@ -507,11 +543,19 @@ function App() {
     const { data: listener } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (!mounted) return;
       authEpochRef.current += 1;
-      if (event === 'PASSWORD_RECOVERY') {
+      if (
+        shouldRouteToSetPassword({
+          authEvent: event,
+          hasSession: Boolean(nextSession),
+          pendingInvite: pendingInviteRef.current,
+        })
+      ) {
+        pendingInviteRef.current = false;
         setSession(nextSession);
         setInviteEmail(nextSession?.user?.email ?? '');
         setView('set_password');
       } else if (event === 'SIGNED_OUT') {
+        pendingInviteRef.current = false;
         setSession(null);
         setProfile(null);
         setView('login');
@@ -556,19 +600,20 @@ function App() {
   }, [session, view]);
 
   if (view === 'loading') return <div className="loading-screen"><div className="loading-mark">T</div><span>Loading workspace</span></div>;
-  if (view === 'set_password') return <SetPassword email={inviteEmail} onDone={() => setView('login')} agencyBranding={agencyBranding} />;
+  if (view === 'set_password') return <SetPassword email={inviteEmail} onDone={handlePasswordSetupComplete} agencyBranding={agencyBranding} />;
   if (view === 'invite_error') return <InviteError agencyBranding={agencyBranding} />;
-  if (view === 'login' || !session || !profile) return <Login error={authError} onError={setAuthError} agencyBranding={agencyBranding} />;
+  if (view === 'login' || !session || !profile) return <Login error={authError} onError={setAuthError} onBeforeSignIn={() => { pendingInviteRef.current = false; }} agencyBranding={agencyBranding} />;
   return <Workspace profile={profile} agencyBranding={agencyBranding} onAgencyBrandingChange={setAgencyBranding} onSignOut={handleSignOut} />;
 }
 
-function Login({ error, onError, agencyBranding }: { error: string; onError: (message: string) => void; agencyBranding: { agency_name: string; logo_url: string | null } }) {
+function Login({ error, onError, onBeforeSignIn, agencyBranding }: { error: string; onError: (message: string) => void; onBeforeSignIn?: () => void; agencyBranding: { agency_name: string; logo_url: string | null } }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const submit = async (event: FormEvent) => {
     event.preventDefault(); setLoading(true); onError('');
+    onBeforeSignIn?.();
     const { error: signInError } = await supabase.auth.signInWithPassword({ email, password });
     if (signInError) {
       const msg = signInError.message.toLowerCase();
@@ -630,6 +675,7 @@ function SetPassword({ email, onDone, agencyBranding }: { email: string; onDone:
         : updateError.message);
       return;
     }
+    cleanAuthCallbackUrl();
     setDone(true);
   };
 
@@ -643,8 +689,8 @@ function SetPassword({ email, onDone, agencyBranding }: { email: string; onDone:
       <section className="login-intro"><p className="eyebrow">{agencyName} / 01</p><h1>Password set.<br /><em>You're ready.</em></h1><span className="lime-line" /></section>
       <div className="login-form">
         <div className="form-heading"><span>All set</span><Check size={18} /></div>
-        <p className="auth-message" style={{ color: 'var(--success, #16a34a)' }}><Check size={16} />Your password has been set. You can now sign in with your email and new password.</p>
-        <button className="lime-button login-button" onClick={onDone}>Continue to sign in <ArrowUpRight size={18} /></button>
+        <p className="auth-message" style={{ color: 'var(--success, #16a34a)' }}><Check size={16} />Your password has been set. You are ready to access the workspace.</p>
+        <button className="lime-button login-button" onClick={onDone}>Continue to workspace <ArrowUpRight size={18} /></button>
       </div>
       <footer className="login-footer"><span>{agencyName}</span><span>01 / Access</span></footer>
     </main>;

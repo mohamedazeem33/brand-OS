@@ -61,8 +61,46 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MIN_PASSWORD_LENGTH = 8;
 const TAHA_PAGE_ID = "909333612260598";
 const FORM_ID_REGEX = /^\d{14,18}$/;
+const TRUSTED_PRODUCTION_APP_ORIGIN = "https://taha-media-crm.vercel.app";
 const ALLOWED_SPECIALIZATIONS = ["performance_marketing", "personal_branding"] as const;
 type SalesSpecialization = typeof ALLOWED_SPECIALIZATIONS[number];
+
+function resolveTrustedInviteRedirectUrl(rawAppUrl: unknown): string | null {
+  if (typeof rawAppUrl !== "string") return null;
+  const trimmed = rawAppUrl.trim();
+  if (!trimmed) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+
+  // Reject embedded credentials, unexpected paths, query strings, or fragments
+  if (parsed.username || parsed.password) return null;
+  if ((parsed.pathname !== "/" && parsed.pathname !== "") || parsed.search || parsed.hash) {
+    return null;
+  }
+
+  // Production: exact HTTPS origin match only
+  if (parsed.protocol === "https:" && parsed.origin === TRUSTED_PRODUCTION_APP_ORIGIN) {
+    return `${parsed.origin}/auth/invite`;
+  }
+
+  // Local development: explicit HTTP localhost or 127.0.0.1 with valid port
+  if (
+    parsed.protocol === "http:" &&
+    (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") &&
+    /^\d+$/.test(parsed.port) &&
+    Number(parsed.port) >= 1 &&
+    Number(parsed.port) <= 65535
+  ) {
+    return `${parsed.origin}/auth/invite`;
+  }
+
+  return null;
+}
 
 function normalizeSpecialization(value: unknown): SalesSpecialization | null | "INVALID" {
   if (value === undefined || value === null || value === "") return null;
@@ -270,12 +308,13 @@ Deno.serve(async (req: Request) => {
       let inviteMethod: "invite" | "temp_password" = "invite";
       let tempPassword: string | null = null;
 
-      const appOrigin = typeof body.app_url === "string" ? body.app_url.replace(/\/$/, "") : "";
-      if (!appOrigin) return errorResponse("Application URL is required.", 400);
-      const redirectTo = `${appOrigin}/auth/invite`;
+      const rawAppUrl = typeof body.app_url === "string" ? body.app_url.trim() : "";
+      if (!rawAppUrl) return errorResponse("Application URL is required.", 400);
+      const redirectTo = resolveTrustedInviteRedirectUrl(rawAppUrl);
+      if (!redirectTo) return errorResponse("Untrusted or invalid application URL.", 400);
       const { error: inviteError } = await supabase.auth.admin.inviteUserByEmail(email, {
         data: { full_name: fullName },
-        options: { redirectTo },
+        redirectTo,
       });
 
       if (inviteError) {
