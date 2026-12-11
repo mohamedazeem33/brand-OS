@@ -275,7 +275,7 @@ console.log("PASS 5: Other browser sessions remain active (scope='local' enforce
   assert.match(appSrc, /authEpochRef/, "src/App.tsx guards against stale async auth/profile races");
   assert.match(appSrc, /return \(\) => \{ cancelled = true; \};/, "src/App.tsx cancels stale profile lookups on auth change");
   assert.match(appSrc, /event === 'SIGNED_OUT'[\s\S]*?setSession\(null\)[\s\S]*?setProfile\(null\)[\s\S]*?setView\('login'\)/, "SIGNED_OUT clears session, profile, and view consistently");
-  assert.match(appSrc, /const errCode = params\.get\('error_code'\)[\s\S]*?setView\('invite_error'\);\s*return;[\s\S]*?supabase\.auth\.getSession\(\)/, "Invite error_code is checked synchronously before getSession()");
+  assert.match(appSrc, /inspectAuthCallbackLocation\(window\.location\)[\s\S]*?setView\('invite_error'\);\s*return;[\s\S]*?supabase\.auth\.getSession\(\)/, "Invite error_code is checked synchronously before getSession()");
   assert.match(appSrc, /setAuthError\(message\);\s*await performLocalSignOut\([\s\S]*?onLocalStateCleared:\s*\(\)\s*=>\s*resetLocalAuthState\(message\)/, "Deactivation error message is set before signOut and preserved unconditionally");
 }
 console.log("PASS 6: src/App.tsx auth-state consistency and race-guard invariants verified");
