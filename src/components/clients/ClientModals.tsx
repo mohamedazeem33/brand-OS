@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { CircleAlert, X } from 'lucide-react';
+import { CircleAlert, IndianRupee, UserRound, X } from 'lucide-react';
 import type { ClientProfile, ClientRecord } from '@/components/clients/ClientsView';
+import { ClientFinanceTab } from '@/components/clients/ClientFinanceTab';
 
 export type ClientModalForm = Omit<
   ClientRecord,
@@ -256,6 +257,8 @@ export function ClientDetailModal({
   onClose,
   onSave,
 }: ClientDetailModalProps) {
+  const [activeTab, setActiveTab] = useState<'overview' | 'finance'>('overview');
+  const [financeBusy, setFinanceBusy] = useState(false);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -267,13 +270,22 @@ export function ClientDetailModal({
     setError('');
   }, [client]);
 
+  // Reset active tab and edit mode when switching to a different client
+  useEffect(() => {
+    setActiveTab('overview');
+    setEditing(false);
+    setFinanceBusy(false);
+  }, [client.id]);
+
+  const modalLocked = saving || financeBusy;
+
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !saving) onClose();
+      if (event.key === 'Escape' && !modalLocked) onClose();
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [saving, onClose]);
+  }, [modalLocked, onClose]);
 
   const update = <K extends keyof ClientModalForm>(key: K, value: ClientModalForm[K]) =>
     setForm((current) => ({ ...current, [key]: value }));
@@ -304,11 +316,11 @@ export function ClientDetailModal({
     <div
       className="crm-client-modal-backdrop"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !saving) onClose();
+        if (e.target === e.currentTarget && !modalLocked) onClose();
       }}
     >
       <section
-        className="crm-client-modal"
+        className={`crm-client-modal${activeTab === 'finance' ? ' crm-client-modal-finance' : ''}`}
         role="dialog"
         aria-modal="true"
         aria-label={client.name}
@@ -336,13 +348,48 @@ export function ClientDetailModal({
             className="crm-client-modal-close"
             aria-label="Close modal"
             onClick={onClose}
-            disabled={saving}
+            disabled={modalLocked}
           >
             <X size={19} />
           </button>
         </header>
 
-        {!editing ? (
+        <div className="crm-client-modal-tabs" role="tablist" aria-label="Client sections">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'overview'}
+            className={`crm-client-modal-tab ${activeTab === 'overview' ? 'active' : ''}`}
+            onClick={() => setActiveTab('overview')}
+            disabled={modalLocked}
+          >
+            <UserRound size={15} aria-hidden="true" />
+            <span>Overview</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'finance'}
+            className={`crm-client-modal-tab ${activeTab === 'finance' ? 'active' : ''}`}
+            onClick={() => {
+              setEditing(false);
+              setActiveTab('finance');
+            }}
+            disabled={modalLocked}
+          >
+            <IndianRupee size={15} aria-hidden="true" />
+            <span>Finance</span>
+          </button>
+        </div>
+
+        {activeTab === 'finance' ? (
+          <ClientFinanceTab
+            client={client}
+            profiles={profiles}
+            friendlyError={friendlyError}
+            onBusyChange={setFinanceBusy}
+          />
+        ) : !editing ? (
           <div className="crm-client-modal-view">
             <dl className="crm-client-modal-info-grid">
               <div className="crm-client-modal-info-item">
