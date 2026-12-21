@@ -12,13 +12,14 @@ import {
   isHoneypotTriggered,
   isOriginAllowedAny,
   isOriginAllowedForSite,
+  mapDbRowToSiteConfig,
   MAX_BODY_BYTES,
-  parseOriginAllowlist,
-  parseSitesRegistry,
   resolveIdempotencyKey,
   secureCompare,
   sha256Hex,
   validateWebsiteLeadPayload,
+  type WebsiteIntegrationRow,
+  type WebsiteSitesRegistry,
 } from "./helpers.ts";
 
 const RATE_LIMIT_IP_WINDOW_SECONDS = 60;
@@ -74,14 +75,53 @@ function extractClientIp(req: Request): string {
   return req.headers.get("x-real-ip")?.trim() || "unknown";
 }
 
+/**
+ * Loads the live website registry strictly from `public.website_integrations`.
+ * The database registry is the sole authoritative source of truth so no unregistered
+ * or legacy env-secret site can bypass CRM admin registration or deactivation.
+ */
+async function loadLiveRegistry(
+  supabase: ReturnType<typeof adminClient>,
+): Promise<{ ok: true; registry: WebsiteSitesRegistry } | { ok: false }> {
+  const { data, error } = await supabase
+    .from("website_integrations")
+    .select("site_key, name, allowed_origins, default_specialization, is_active");
+
+  if (error) {
+    console.error("[website-lead-intake] Failed to load website_integrations registry:", error.message);
+    return { ok: false };
+  }
+
+  const registry: WebsiteSitesRegistry = {};
+  for (const row of (data ?? []) as WebsiteIntegrationRow[]) {
+    if (row?.site_key) {
+      registry[row.site_key.trim()] = mapDbRowToSiteConfig(row);
+    }
+  }
+  return { ok: true, registry };
+}
+
 Deno.serve(async (req: Request) => {
   const originHeader = req.headers.get("origin");
-  const registry = parseSitesRegistry(Deno.env.get("WEBSITE_LEAD_SITES_JSON"));
-  const globalAllowlist = parseOriginAllowlist(Deno.env.get("WEBSITE_LEAD_ALLOWED_ORIGINS"));
+  const emptyGlobalAllowlist = new Set<string>();
+
+  let supabase: ReturnType<typeof adminClient>;
+  try {
+    supabase = adminClient();
+  } catch (err) {
+    console.error("[website-lead-intake] CRITICAL:", err instanceof Error ? err.message : String(err));
+    return jsonResponse({ success: false, error: "Service temporarily unavailable." }, 500, null);
+  }
+
+  const loaded = await loadLiveRegistry(supabase);
+  if (!loaded.ok) {
+    return jsonResponse({ success: false, error: "Service temporarily unavailable." }, 500, null);
+  }
+  const registry = loaded.registry;
 
   // 1. CORS Preflight
   if (req.method === "OPTIONS") {
-    const matchedOrigin = isOriginAllowedAny(originHeader, registry, globalAllowlist);
+    const matchedOrigin = isOriginAllowedAny(originHeader, registry, emptyGlobalAllowlist);
     if (!matchedOrigin) {
       return new Response(null, { status: 403, headers: buildCorsHeaders(null) });
     }
@@ -89,25 +129,24 @@ Deno.serve(async (req: Request) => {
   }
 
   if (req.method !== "POST") {
-    const matchedOrigin = isOriginAllowedAny(originHeader, registry, globalAllowlist);
+    const matchedOrigin = isOriginAllowedAny(originHeader, registry, emptyGlobalAllowlist);
     return jsonResponse({ success: false, error: "Method not allowed." }, 405, matchedOrigin);
   }
 
-  // Fail closed if site registry is unconfigured
-  if (!registry) {
-    console.error("[website-lead-intake] CRITICAL: WEBSITE_LEAD_SITES_JSON is not configured or invalid.");
-    return jsonResponse({ success: false, error: "Service temporarily unavailable." }, 500, null);
+  // Fail closed if no sites are registered at all
+  if (Object.keys(registry).length === 0) {
+    return jsonResponse({ success: false, error: "Unregistered or inactive site_key." }, 403, null);
   }
 
   try {
     // 2. Enforce body size limit before JSON parsing
     const rawBody = await req.text();
     if (!rawBody || !rawBody.trim()) {
-      const preOrigin = isOriginAllowedAny(originHeader, registry, globalAllowlist);
+      const preOrigin = isOriginAllowedAny(originHeader, registry, emptyGlobalAllowlist);
       return jsonResponse({ success: false, error: "Empty request body." }, 400, preOrigin);
     }
     if (new TextEncoder().encode(rawBody).byteLength > MAX_BODY_BYTES) {
-      const preOrigin = isOriginAllowedAny(originHeader, registry, globalAllowlist);
+      const preOrigin = isOriginAllowedAny(originHeader, registry, emptyGlobalAllowlist);
       return jsonResponse({ success: false, error: "Request payload too large." }, 413, preOrigin);
     }
 
@@ -119,7 +158,7 @@ Deno.serve(async (req: Request) => {
       }
       payload = parsed as Record<string, unknown>;
     } catch {
-      const preOrigin = isOriginAllowedAny(originHeader, registry, globalAllowlist);
+      const preOrigin = isOriginAllowedAny(originHeader, registry, emptyGlobalAllowlist);
       return jsonResponse({ success: false, error: "Invalid JSON payload." }, 400, preOrigin);
     }
 
@@ -129,7 +168,7 @@ Deno.serve(async (req: Request) => {
       (req.headers.get("x-site-key")?.trim() || "");
     const siteConfig = rawSiteKey ? registry[rawSiteKey] : undefined;
     if (!siteConfig || siteConfig.active === false) {
-      const preOrigin = isOriginAllowedAny(originHeader, registry, globalAllowlist);
+      const preOrigin = isOriginAllowedAny(originHeader, registry, emptyGlobalAllowlist);
       return jsonResponse({ success: false, error: "Unregistered or inactive site_key." }, 403, preOrigin);
     }
 
@@ -141,7 +180,7 @@ Deno.serve(async (req: Request) => {
 
     let matchedOrigin: string | null = null;
     if (originHeader) {
-      matchedOrigin = isOriginAllowedForSite(originHeader, siteConfig, globalAllowlist);
+      matchedOrigin = isOriginAllowedForSite(originHeader, siteConfig, emptyGlobalAllowlist);
       if (!matchedOrigin && !hasValidServerSecret) {
         return jsonResponse({ success: false, error: "Origin not allowed for this site." }, 403, null);
       }
@@ -167,8 +206,6 @@ Deno.serve(async (req: Request) => {
     }
 
     const leadData = validation.data;
-
-    const supabase = adminClient();
 
     // 6. IP Abuse Protection (runs first to guard against flood/probing from a single IP)
     const ipHash = await sha256Hex(`ip:${extractClientIp(req)}`);

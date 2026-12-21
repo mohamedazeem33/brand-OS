@@ -16,6 +16,10 @@ const migSql = fs.readFileSync(
   path.join(repoRoot, 'supabase/migrations/20261221120000_website_lead_intake.sql'),
   'utf8',
 );
+const registryMigSql = fs.readFileSync(
+  path.join(repoRoot, 'supabase/migrations/20261221170000_create_website_integrations.sql'),
+  'utf8',
+);
 
 function docker(args, opts = {}) {
   return execFileSync('docker', args, { encoding: 'utf8', timeout: 30000, ...opts }).trim();
@@ -131,9 +135,10 @@ try {
   for (const rel of baseMigrations) {
     psql(fs.readFileSync(path.join(repoRoot, rel), 'utf8'));
   }
-  // Apply our new migration
+  // Apply our new migrations
   psql(migSql);
-  console.log('PASS 1: Applied 20261221120000_website_lead_intake.sql cleanly on PostgreSQL 16');
+  psql(registryMigSql);
+  console.log('PASS 1: Applied website_lead_intake & create_website_integrations migrations cleanly on PostgreSQL 16');
 
   // Seed disposable users
   psql(`
@@ -412,7 +417,82 @@ try {
   console.log('PASS 6: Concurrent idempotency atomicity (1 lead, 1 phone quota, 1 routing advance) & failed-insert rollback verified');
   console.log('PASS 7: Retries succeed even at full phone quota while 4th new submission returns rate_limited without touching routing');
 
-  console.log('\nALL ISOLATED POSTGRESQL 16 WEBSITE LEAD INTEGRATION TESTS PASSED (7/7).\n');
+  // TEST 8: Website Integrations Registry (RLS, admin-only SELECT, server-only writes, duplicate guards, immutable site_key, deactivation)
+  const pmSiteId = asServiceRole(`
+    INSERT INTO public.website_integrations (name, site_key, primary_origin, allowed_origins, default_specialization, description, is_active, created_by, updated_by)
+    VALUES ('RAP Main LP', 'site_aaaa1111bbbb2222cccc', 'https://rap.tahamedia.in', ARRAY['https://rap.tahamedia.in', 'https://taha-rap.vercel.app'], 'performance_marketing', 'RAP landing', true, '${ADMIN_ID}', '${ADMIN_ID}')
+    RETURNING id;
+  `);
+  assert.ok(pmSiteId, 'service_role can register a website integration');
+
+  // Admin can SELECT registered websites
+  const adminVisibleCount = psql(`
+    BEGIN;
+    SET LOCAL ROLE authenticated;
+    SELECT set_config('request.jwt.claim.sub', '${ADMIN_ID}', true);
+    SELECT set_config('request.jwt.claim.role', 'authenticated', true);
+    SELECT count(*) FROM public.website_integrations;
+    COMMIT;
+  `).split(/\r?\n/).filter(Boolean).pop();
+  assert.equal(adminVisibleCount, '1', 'Admin can read website_integrations');
+
+  // Non-admin salesperson sees 0 rows
+  const salesVisibleCount = psql(`
+    BEGIN;
+    SET LOCAL ROLE authenticated;
+    SELECT set_config('request.jwt.claim.sub', '${PM_SALES_1}', true);
+    SELECT set_config('request.jwt.claim.role', 'authenticated', true);
+    SELECT count(*) FROM public.website_integrations;
+    COMMIT;
+  `).split(/\r?\n/).filter(Boolean).pop();
+  assert.equal(salesVisibleCount, '0', 'Salesperson must NOT see website_integrations');
+
+  // Direct browser writes blocked even for Admin
+  expectFail(`
+    BEGIN;
+    SET LOCAL ROLE authenticated;
+    SELECT set_config('request.jwt.claim.sub', '${ADMIN_ID}', true);
+    SELECT set_config('request.jwt.claim.role', 'authenticated', true);
+    INSERT INTO public.website_integrations (name, site_key, primary_origin, allowed_origins, default_specialization, created_by)
+    VALUES ('Direct Browser Write', 'site_99998888777766665555', 'https://evil.test', ARRAY['https://evil.test'], 'performance_marketing', '${ADMIN_ID}');
+    COMMIT;
+  `, /permission denied/, 'Direct browser INSERT into website_integrations blocked');
+
+  // Duplicate website name rejected (23505)
+  expectFail(`
+    BEGIN;
+    SET LOCAL ROLE service_role;
+    SELECT set_config('request.jwt.claim.role', 'service_role', true);
+    INSERT INTO public.website_integrations (name, site_key, primary_origin, allowed_origins, default_specialization, created_by)
+    VALUES ('rap main lp', 'site_dddd1111eeee2222ffff', 'https://other.tahamedia.in', ARRAY['https://other.tahamedia.in'], 'personal_branding', '${ADMIN_ID}');
+    COMMIT;
+  `, /duplicate key value violates unique constraint "website_integrations_name_lower_idx"/, 'Duplicate website name rejected');
+
+  // Duplicate (primary_origin, default_specialization) rejected (23505)
+  expectFail(`
+    BEGIN;
+    SET LOCAL ROLE service_role;
+    SELECT set_config('request.jwt.claim.role', 'service_role', true);
+    INSERT INTO public.website_integrations (name, site_key, primary_origin, allowed_origins, default_specialization, created_by)
+    VALUES ('RAP Duplicate Origin', 'site_dddd1111eeee22220000', 'https://rap.tahamedia.in', ARRAY['https://rap.tahamedia.in'], 'performance_marketing', '${ADMIN_ID}');
+    COMMIT;
+  `, /duplicate key value violates unique constraint "website_integrations_origin_spec_idx"/, 'Duplicate origin+specialization rejected');
+
+  // site_key is immutable on UPDATE
+  expectFail(`
+    BEGIN;
+    SET LOCAL ROLE service_role;
+    SELECT set_config('request.jwt.claim.role', 'service_role', true);
+    UPDATE public.website_integrations SET site_key = 'site_mutated000011112222' WHERE id = '${pmSiteId}';
+    COMMIT;
+  `, /Website site_key is immutable/, 'Mutating site_key blocked by guard trigger');
+
+  // Deactivating website immediately updates is_active to false
+  const toggled = asServiceRole(`UPDATE public.website_integrations SET is_active = false, updated_by = '${ADMIN_ID}' WHERE id = '${pmSiteId}' RETURNING is_active;`);
+  assert.equal(toggled, 'f', 'Deactivation immediately marks website inactive');
+  console.log('PASS 8: Website integrations registry RLS, server-only writes, duplicate guards, immutable site_key & deactivation verified');
+
+  console.log('\nALL ISOLATED POSTGRESQL 16 WEBSITE LEAD INTEGRATION TESTS PASSED (8/8).\n');
 } finally {
   try { docker(['rm', '-f', CONTAINER]); } catch { /* ignore */ }
 }

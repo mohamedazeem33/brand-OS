@@ -243,6 +243,45 @@ export function parseSitesRegistry(rawJson: string | null | undefined): WebsiteS
   }
 }
 
+export interface WebsiteIntegrationRow {
+  site_key: string;
+  name: string;
+  allowed_origins: string[];
+  default_specialization: SalesSpecialization;
+  is_active: boolean;
+}
+
+export function defaultServiceForSpecialization(
+  spec: SalesSpecialization | null | undefined,
+): string | undefined {
+  if (spec === "performance_marketing") return "Performance Marketing";
+  if (spec === "personal_branding") return "Personal Branding";
+  return undefined;
+}
+
+/**
+ * Converts a `public.website_integrations` database row into a normalized WebsiteSiteConfig.
+ */
+export function mapDbRowToSiteConfig(row: WebsiteIntegrationRow): WebsiteSiteConfig {
+  const origins: string[] = [];
+  if (Array.isArray(row.allowed_origins)) {
+    for (const o of row.allowed_origins) {
+      const norm = normalizeOrigin(o);
+      if (norm && !origins.includes(norm)) origins.push(norm);
+    }
+  }
+  const spec = (ALLOWED_SPECIALIZATIONS as readonly string[]).includes(row.default_specialization)
+    ? row.default_specialization
+    : null;
+  return {
+    label: row.name?.trim() || undefined,
+    allowed_origins: origins,
+    default_specialization: spec,
+    default_service: defaultServiceForSpecialization(spec),
+    active: Boolean(row.is_active),
+  };
+}
+
 export function isOriginAllowedForSite(
   originHeader: string | null,
   siteConfig: WebsiteSiteConfig,
@@ -365,16 +404,21 @@ export function validateWebsiteLeadPayload(
     email = cleanEmail;
   }
 
-  // Specialization resolution: explicit payload -> site default -> derived from service
-  let specialization: SalesSpecialization | null = null;
-  if (payload.specialization !== undefined && payload.specialization !== null && String(payload.specialization).trim() !== "") {
+  // Specialization resolution:
+  // When the registered website has a configured default_specialization, it is AUTHORITATIVE
+  // and CANNOT be overridden by an arbitrary frontend request payload.
+  let specialization: SalesSpecialization | null = siteConfig.default_specialization ?? null;
+  if (
+    !specialization &&
+    payload.specialization !== undefined &&
+    payload.specialization !== null &&
+    String(payload.specialization).trim() !== ""
+  ) {
     const rawSpec = String(payload.specialization).trim().toLowerCase();
     if (!(ALLOWED_SPECIALIZATIONS as readonly string[]).includes(rawSpec)) {
       return { ok: false, status: 400, error: "Invalid specialization value." };
     }
     specialization = rawSpec as SalesSpecialization;
-  } else if (siteConfig.default_specialization) {
-    specialization = siteConfig.default_specialization;
   }
 
   const explicitService = cleanOptionalText(payload.service, 120);

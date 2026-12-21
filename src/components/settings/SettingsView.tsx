@@ -4,6 +4,7 @@ import {
   Building2,
   Check,
   CheckCircle2,
+  Globe,
   SlidersHorizontal,
   Trash2,
   Upload,
@@ -14,6 +15,7 @@ import {
   type MetaLeadForm,
   type SettingsSalesSpecialization,
 } from '@/components/settings/MetaFormsSection';
+import { WebsiteIntegrationsSection } from '@/components/settings/WebsiteIntegrationsSection';
 import '@/styles/settings.css';
 
 export type AgencySettings = {
@@ -31,7 +33,7 @@ export type AgencySettings = {
   updated_by?: string | null;
 };
 
-type SettingsSection = 'profile' | 'integrations';
+type SettingsSection = 'profile' | 'integrations' | 'websites';
 
 export type SettingsProfile = {
   id: string;
@@ -382,6 +384,22 @@ export function SettingsView({
             <SlidersHorizontal size={15} />
             <span>Integrations</span>
           </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSection === 'websites'}
+            className={`crm-settings-tab ${activeSection === 'websites' ? 'active' : ''}`}
+            onClick={() => {
+              if (activeSection !== 'websites') {
+                if (isProfileDirty) setShowCancelModal(true);
+                else setActiveSection('websites');
+              }
+            }}
+          >
+            <Globe size={15} />
+            <span>Website Integrations</span>
+          </button>
         </div>
 
         {loading ? (
@@ -606,6 +624,14 @@ export function SettingsView({
                   }
                 }}
                 onReloadSettings={loadSettings}
+              />
+            )}
+
+            {activeSection === 'websites' && (
+              <WebsiteIntegrationsSection
+                salesSpecializations={salesSpecializations}
+                specializationLabels={specializationLabels}
+                poolCounts={poolCounts}
               />
             )}
           </>
