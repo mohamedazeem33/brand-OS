@@ -23,6 +23,7 @@ import {
   EyeOff,
   FileText,
   Filter,
+  Globe,
   History,
   Layers,
   LayoutDashboard,
@@ -77,6 +78,10 @@ import {
   type LegacyMetaNotesExtraction,
   type MetaFormResponsesData,
 } from '@/lib/metaFormResponses';
+import {
+  normalizeWebsiteAttribution,
+  type WebsiteAttributionData,
+} from '@/lib/websiteAttribution';
 import { DashboardView } from '@/components/dashboard/DashboardView';
 import { LeadsView } from '@/components/leads/LeadsView';
 import { UnqualifiedLeadsView } from '@/components/leads/UnqualifiedLeadsView';
@@ -129,7 +134,7 @@ type Lead = {
   name: string;
   phone: string;
   email: string | null;
-  source: 'Meta Ads' | 'Referral' | 'Phone Call' | 'Other';
+  source: 'Meta Ads' | 'Referral' | 'Phone Call' | 'Website' | 'Other';
   service: string;
   assigned_to: string | null;
   status: 'new' | 'contacted' | 'follow_up' | 'converted' | 'lost' | 'unqualified';
@@ -146,6 +151,8 @@ type Lead = {
   updated_at: string;
   meta_lead_id?: string | null;
   meta_form_responses?: MetaFormResponsesData | null;
+  idempotency_key?: string | null;
+  website_metadata?: WebsiteAttributionData | null;
   deleted_at?: string | null;
   deleted_by?: string | null;
 };
@@ -175,7 +182,7 @@ type Client = {
   phone: string;
   email: string | null;
   service: string;
-  source: 'Meta Ads' | 'Referral' | 'Phone Call' | 'Other';
+  source: 'Meta Ads' | 'Referral' | 'Phone Call' | 'Website' | 'Other';
   assigned_to: string | null;
   status: 'active' | 'onboarding' | 'paused' | 'churned';
   lead_id: string | null;
@@ -186,7 +193,7 @@ type Client = {
 };
 
 type Page = 'dashboard' | 'leads' | 'clients' | 'attendance' | 'finance' | 'team' | 'settings' | 'deleted_leads' | 'unqualified_leads';
-type LeadForm = Omit<Lead, 'id' | 'created_at' | 'updated_at' | 'received_at' | 'meta_lead_id' | 'meta_form_responses' | 'deleted_at' | 'deleted_by' | 'next_follow_up_at' | 'qualification_status' | 'unqualified_reason' | 'unqualified_notes' | 'unqualified_at' | 'unqualified_by'>;
+type LeadForm = Omit<Lead, 'id' | 'created_at' | 'updated_at' | 'received_at' | 'meta_lead_id' | 'meta_form_responses' | 'idempotency_key' | 'website_metadata' | 'deleted_at' | 'deleted_by' | 'next_follow_up_at' | 'qualification_status' | 'unqualified_reason' | 'unqualified_notes' | 'unqualified_at' | 'unqualified_by'>;
 type ClientForm = Omit<Client, 'id' | 'created_by' | 'created_at' | 'updated_at' | 'lead_id'>;
 
 const emptyForm: LeadForm = { name: '', phone: '', email: '', source: 'Other', service: '', assigned_to: null, status: 'new', follow_up_date: null, notes: '' };
@@ -194,7 +201,7 @@ const emptyClientForm: ClientForm = { name: '', company_name: '', phone: '', ema
 const statuses: Lead['status'][] = ['new', 'contacted', 'follow_up', 'converted', 'lost', 'unqualified'];
 const clientStatuses: Client['status'][] = ['active', 'onboarding', 'paused', 'churned'];
 const clientStatusLabels: Record<Client['status'], string> = { active: 'Active', onboarding: 'Onboarding', paused: 'Paused', churned: 'Churned' };
-const sources = ['All sources', 'Meta Ads', 'Referral', 'Phone Call', 'Other'] as const;
+const sources = ['All sources', 'Meta Ads', 'Referral', 'Phone Call', 'Website', 'Other'] as const;
 const clientStatusOptions = ['All status', 'active', 'onboarding', 'paused', 'churned'] as const;
 
 const unqualifiedReasonOptions = [
@@ -2466,6 +2473,78 @@ function LeadEditor({
             )}
           </section>
         )}
+
+        {(() => {
+          const websiteAttr = lead ? normalizeWebsiteAttribution(lead.website_metadata) : null;
+          if (!websiteAttr) return null;
+          return (
+            <section
+              className="crm-meta-responses-card"
+              aria-label="Website Attribution"
+            >
+              <div className="crm-meta-responses-header">
+                <div>
+                  <h3>
+                    <Globe size={13} aria-hidden="true" style={{ verticalAlign: '-2px', marginRight: 6, color: '#0d9488' }} />
+                    Website Attribution
+                  </h3>
+                  {(websiteAttr.site_label || websiteAttr.landing_page || websiteAttr.site_key) && (
+                    <p className="crm-meta-responses-form-name">
+                      {[websiteAttr.site_label || websiteAttr.site_key, websiteAttr.landing_page]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                  )}
+                </div>
+                <span className="crm-meta-readonly-badge">
+                  <Lock size={11} aria-hidden="true" /> Read-only
+                </span>
+              </div>
+
+              {websiteAttr.custom_fields.length > 0 && (
+                <dl className="crm-meta-responses-list">
+                  {websiteAttr.custom_fields.map((item, idx) => (
+                    <div className="crm-meta-response-item" key={`${item.label}-${idx}`}>
+                      <dt>{item.label}</dt>
+                      <dd>{item.value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              )}
+
+              {(websiteAttr.specialization_pool ||
+                websiteAttr.campaign ||
+                websiteAttr.utm_source ||
+                websiteAttr.utm_medium ||
+                websiteAttr.utm_campaign ||
+                websiteAttr.utm_content ||
+                websiteAttr.utm_term ||
+                websiteAttr.page_url) && (
+                <div className="crm-meta-responses-context">
+                  {websiteAttr.specialization_pool && <span>Pool: {websiteAttr.specialization_pool}</span>}
+                  {websiteAttr.campaign && <span>Campaign: {websiteAttr.campaign}</span>}
+                  {websiteAttr.utm_source && <span>UTM Source: {websiteAttr.utm_source}</span>}
+                  {websiteAttr.utm_medium && <span>UTM Medium: {websiteAttr.utm_medium}</span>}
+                  {websiteAttr.utm_campaign && websiteAttr.utm_campaign !== websiteAttr.campaign && (
+                    <span>UTM Campaign: {websiteAttr.utm_campaign}</span>
+                  )}
+                  {websiteAttr.utm_content && <span>UTM Content: {websiteAttr.utm_content}</span>}
+                  {websiteAttr.utm_term && <span>UTM Term: {websiteAttr.utm_term}</span>}
+                  {websiteAttr.page_url && (
+                    <a
+                      href={websiteAttr.page_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      style={{ color: '#0d9488', textDecoration: 'underline' }}
+                    >
+                      Landing page
+                    </a>
+                  )}
+                </div>
+              )}
+            </section>
+          );
+        })()}
 
         {detail ? (
           <LeadNotesTimeline
