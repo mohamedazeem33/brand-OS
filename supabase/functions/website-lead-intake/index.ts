@@ -206,28 +206,11 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ success: true, duplicate: true }, 200, matchedOrigin);
     }
 
-    // 8. Phone Submission Quota (applies only to new submissions, never already-accepted retries)
+    // 8. Atomic Idempotency Claim + Phone Quota + Specialization Round-Robin + Lead & Note Creation
+    //    Checking phone quota inside the idempotency-locked RPC guarantees concurrent identical
+    //    submissions create at most 1 lead, consume at most 1 phone quota entry, advance
+    //    round-robin at most once, and roll back cleanly on any insert failure.
     const phoneHash = await sha256Hex(`phone:${leadData.siteKey}:${leadData.normalizedPhone}`);
-    const { data: phoneAllowed, error: phoneRlErr } = await supabase.rpc(
-      "check_website_lead_rate_limit",
-      {
-        p_bucket_key: `phone:${phoneHash.slice(0, 32)}`,
-        p_window_seconds: RATE_LIMIT_PHONE_WINDOW_SECONDS,
-        p_max_requests: RATE_LIMIT_PHONE_MAX_REQUESTS,
-      },
-    );
-
-    if (phoneRlErr) {
-      console.error("[website-lead-intake] Phone rate-limit check failed:", phoneRlErr.message);
-      return jsonResponse({ success: false, error: "Could not process request. Please try again." }, 500, matchedOrigin);
-    }
-    if (phoneAllowed === false) {
-      return jsonResponse({ success: false, error: "Too many submissions for this phone number. Please try again later." }, 429, matchedOrigin);
-    }
-
-    // 9. Atomic Idempotency Claim + Specialization Round-Robin + Lead & Note Creation
-    //    Guarantees concurrent identical requests create at most 1 lead, advance round-robin
-    //    at most once, and roll back routing on any insert failure.
     const { data: atomicRows, error: atomicError } = await supabase.rpc(
       "create_website_lead_atomic",
       {
@@ -239,6 +222,9 @@ Deno.serve(async (req: Request) => {
         p_specialization: leadData.specialization,
         p_website_metadata: leadData.websiteMetadata,
         p_initial_note: leadData.message || null,
+        p_phone_bucket_key: `phone:${phoneHash.slice(0, 32)}`,
+        p_phone_window_seconds: RATE_LIMIT_PHONE_WINDOW_SECONDS,
+        p_phone_max_requests: RATE_LIMIT_PHONE_MAX_REQUESTS,
       },
     );
 
@@ -250,6 +236,9 @@ Deno.serve(async (req: Request) => {
     const resultRow = Array.isArray(atomicRows) ? atomicRows[0] : atomicRows;
     if (resultRow?.duplicate) {
       return jsonResponse({ success: true, duplicate: true }, 200, matchedOrigin);
+    }
+    if (resultRow?.rate_limited) {
+      return jsonResponse({ success: false, error: "Too many submissions for this phone number. Please try again later." }, 429, matchedOrigin);
     }
 
     return jsonResponse({ success: true, duplicate: false }, 201, matchedOrigin);

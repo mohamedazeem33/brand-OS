@@ -196,7 +196,7 @@ $$;
 REVOKE ALL ON FUNCTION public.check_website_lead_rate_limit(text, integer, integer) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.check_website_lead_rate_limit(text, integer, integer) TO service_role;
 
--- 6. Atomic Website Lead Creation RPC (idempotency claim + specialization round-robin + lead & note insert)
+-- 6. Atomic Website Lead Creation RPC (idempotency claim + phone quota + specialization round-robin + lead & note insert)
 CREATE OR REPLACE FUNCTION public.create_website_lead_atomic(
   p_idempotency_key text,
   p_name text,
@@ -205,11 +205,15 @@ CREATE OR REPLACE FUNCTION public.create_website_lead_atomic(
   p_service text,
   p_specialization text,
   p_website_metadata jsonb,
-  p_initial_note text DEFAULT NULL
+  p_initial_note text DEFAULT NULL,
+  p_phone_bucket_key text DEFAULT NULL,
+  p_phone_window_seconds integer DEFAULT 3600,
+  p_phone_max_requests integer DEFAULT 3
 )
 RETURNS TABLE (
   created boolean,
-  duplicate boolean
+  duplicate boolean,
+  rate_limited boolean
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -217,6 +221,7 @@ SET search_path = public
 AS $$
 DECLARE
   v_clean_key text;
+  v_clean_phone_bucket text;
   v_admin_id uuid;
   v_assigned_to uuid;
   v_lead_id uuid;
@@ -227,19 +232,32 @@ BEGIN
     RAISE EXCEPTION 'Idempotency key is required.';
   END IF;
 
-  -- Serialize concurrent requests claiming the exact same idempotency_key across all
-  -- Edge Function instances. Lock order is always idempotency_key -> specialization pool
-  -- (via assign_next_salesperson), preventing deadlocks.
+  -- Strict lock ordering prevents deadlocks across all callers:
+  -- 1) website_lead_idemp:<key> -> 2) website_rl:phone:<hash> -> 3) lead_assignment_rotation_<spec>
   PERFORM pg_advisory_xact_lock(hashtext('website_lead_idemp:' || v_clean_key));
 
-  -- Re-check idempotency inside the lock BEFORE advancing round-robin rotation.
+  -- Re-check idempotency inside the lock BEFORE consuming phone quota or advancing routing.
+  -- Concurrent identical requests wake up after commit, see the row, and exit here cleanly.
   IF EXISTS (
     SELECT 1
     FROM public.leads
     WHERE idempotency_key = v_clean_key
   ) THEN
-    RETURN QUERY SELECT false, true;
+    RETURN QUERY SELECT false, true, false;
     RETURN;
+  END IF;
+
+  -- Enforce phone submission quota ONLY for genuinely new submissions (never duplicates).
+  v_clean_phone_bucket := NULLIF(btrim(COALESCE(p_phone_bucket_key, '')), '');
+  IF v_clean_phone_bucket IS NOT NULL THEN
+    IF NOT public.check_website_lead_rate_limit(
+      v_clean_phone_bucket,
+      p_phone_window_seconds,
+      p_phone_max_requests
+    ) THEN
+      RETURN QUERY SELECT false, false, true;
+      RETURN;
+    END IF;
   END IF;
 
   -- Resolve earliest active admin as system creator before touching rotation.
@@ -256,7 +274,7 @@ BEGIN
 
   -- Advance specialization-based round-robin inside this same transaction.
   -- If the subsequent lead or note INSERT fails, PostgreSQL rolls back the entire
-  -- transaction including profiles.last_assigned_at, so no routing slot is consumed.
+  -- transaction including phone rate-limit entry and profiles.last_assigned_at.
   v_assigned_to := public.assign_next_salesperson(p_specialization);
 
   INSERT INTO public.leads (
@@ -298,9 +316,9 @@ BEGIN
     VALUES (v_lead_id, v_admin_id, '[Website Enquiry] ' || v_clean_note);
   END IF;
 
-  RETURN QUERY SELECT true, false;
+  RETURN QUERY SELECT true, false, false;
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.create_website_lead_atomic(text, text, text, text, text, text, jsonb, text) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.create_website_lead_atomic(text, text, text, text, text, text, jsonb, text) TO service_role;
+REVOKE ALL ON FUNCTION public.create_website_lead_atomic(text, text, text, text, text, text, jsonb, text, text, integer, integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.create_website_lead_atomic(text, text, text, text, text, text, jsonb, text, text, integer, integer) TO service_role;

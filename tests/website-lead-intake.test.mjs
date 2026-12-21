@@ -239,17 +239,22 @@ console.log('PASS 4: Website attribution normalizer sanitizes unsafe URLs and pr
   assert.match(migrationSql, /CREATE OR REPLACE FUNCTION public\.check_website_lead_rate_limit\(/);
   assert.match(migrationSql, /REVOKE ALL ON FUNCTION public\.check_website_lead_rate_limit\(text, integer, integer\) FROM PUBLIC, anon, authenticated/);
   assert.match(migrationSql, /CREATE OR REPLACE FUNCTION public\.create_website_lead_atomic\(/);
-  assert.match(migrationSql, /REVOKE ALL ON FUNCTION public\.create_website_lead_atomic\(text, text, text, text, text, text, jsonb, text\) FROM PUBLIC, anon, authenticated/);
+  assert.match(migrationSql, /REVOKE ALL ON FUNCTION public\.create_website_lead_atomic\(text, text, text, text, text, text, jsonb, text, text, integer, integer\) FROM PUBLIC, anon, authenticated/);
 
-  // Regression guard: create_website_lead_atomic must lock idempotency_key and check EXISTS
-  // BEFORE calling assign_next_salesperson, and return only (created, duplicate) with no PII/IDs
+  // Regression guard: create_website_lead_atomic must enforce strict order:
+  // idempotency lock -> idempotency EXISTS check -> phone rate limit -> assign_next_salesperson
+  // and return only (created, duplicate, rate_limited) with no PII/IDs
   const atomicStart = migrationSql.indexOf('CREATE OR REPLACE FUNCTION public.create_website_lead_atomic(');
   const atomicSql = migrationSql.slice(atomicStart);
   const idempLockPos = atomicSql.indexOf("pg_advisory_xact_lock(hashtext('website_lead_idemp:'");
   const existsPos = atomicSql.indexOf('WHERE idempotency_key = v_clean_key');
+  const phoneRlInsidePos = atomicSql.indexOf('public.check_website_lead_rate_limit(');
   const assignPos = atomicSql.indexOf('public.assign_next_salesperson(p_specialization)');
-  assert.ok(idempLockPos > 0 && existsPos > idempLockPos && assignPos > existsPos, 'Idempotency lock and check must precede assign_next_salesperson');
-  assert.match(atomicSql, /RETURNS TABLE \(\s*created boolean,\s*duplicate boolean\s*\)/);
+  assert.ok(
+    idempLockPos > 0 && existsPos > idempLockPos && phoneRlInsidePos > existsPos && assignPos > phoneRlInsidePos,
+    'Order inside RPC must be: idempotency lock -> EXISTS check -> phone rate limit -> assign_next_salesperson',
+  );
+  assert.match(atomicSql, /RETURNS TABLE \(\s*created boolean,\s*duplicate boolean,\s*rate_limited boolean\s*\)/);
   assert.match(atomicSql, /'Website'/);
 }
 console.log('PASS 5: SQL migration schema, atomic RPC, protection triggers, and rate-limit RLS invariants verified');
@@ -260,15 +265,16 @@ console.log('PASS 5: SQL migration schema, atomic RPC, protection triggers, and 
   assert.match(edgeIndexSrc, /check_website_lead_rate_limit/);
   assert.doesNotMatch(edgeIndexSrc, /Access-Control-Allow-Origin":\s*"\*"/);
 
-  // Regression guard: Edge Function must run IP rate limit -> idempotency pre-check -> phone rate limit -> atomic RPC
+  // Regression guard: Edge Function must run IP rate limit -> idempotency pre-check -> atomic RPC (with phone bucket)
   const ipRlPos = edgeIndexSrc.indexOf('p_bucket_key: `ip:');
   const idempPrePos = edgeIndexSrc.indexOf('.eq("idempotency_key", idempotencyKey)');
-  const phoneRlPos = edgeIndexSrc.indexOf('p_bucket_key: `phone:');
   const atomicCallPos = edgeIndexSrc.indexOf('"create_website_lead_atomic"');
+  const phoneBucketArgPos = edgeIndexSrc.indexOf('p_phone_bucket_key:');
   assert.ok(
-    ipRlPos > 0 && idempPrePos > ipRlPos && phoneRlPos > idempPrePos && atomicCallPos > phoneRlPos,
-    'Order must be: IP rate limit -> idempotency pre-check -> phone rate limit -> create_website_lead_atomic',
+    ipRlPos > 0 && idempPrePos > ipRlPos && atomicCallPos > idempPrePos && phoneBucketArgPos > atomicCallPos,
+    'Order must be: IP rate limit -> idempotency pre-check -> create_website_lead_atomic(p_phone_bucket_key)',
   );
+  assert.match(edgeIndexSrc, /resultRow\?\.rate_limited/);
 
   assert.match(appSrc, /'Website'/);
   assert.match(appSrc, /aria-label="Website Attribution"/);
