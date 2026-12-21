@@ -15,7 +15,7 @@ export type ClientRecord = {
   phone: string;
   email: string | null;
   service: string;
-  source: 'Meta Ads' | 'Referral' | 'Phone Call' | 'Other';
+  source: 'Meta Ads' | 'Referral' | 'Phone Call' | 'Website' | 'Other';
   assigned_to: string | null;
   status: 'active' | 'onboarding' | 'paused' | 'churned';
   lead_id: string | null;

@@ -7,6 +7,7 @@ import {
   ChevronDown,
   CircleAlert,
   Clock,
+  Globe,
   Lock,
   MoreHorizontal,
   MoreVertical,
@@ -37,7 +38,7 @@ export type LeadsViewLead = {
   name: string;
   phone: string;
   email: string | null;
-  source: 'Meta Ads' | 'Referral' | 'Phone Call' | 'Other';
+  source: 'Meta Ads' | 'Referral' | 'Phone Call' | 'Website' | 'Other';
   service: string;
   assigned_to: string | null;
   status: 'new' | 'contacted' | 'follow_up' | 'converted' | 'lost' | 'unqualified';
@@ -97,6 +98,9 @@ function renderSourceIcon(source: LeadsViewLead['source'], isMetaLocked: boolean
   }
   if (source === 'Phone Call') {
     return <PhoneCall size={13} className="crm-leads-source-icon phone" aria-hidden="true" />;
+  }
+  if (source === 'Website') {
+    return <Globe size={13} className="crm-leads-source-icon website" aria-hidden="true" />;
   }
   return <MoreHorizontal size={13} className="crm-leads-source-icon other" aria-hidden="true" />;
 }

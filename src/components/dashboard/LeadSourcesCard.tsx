@@ -6,6 +6,7 @@ type LeadSourcesCardProps = {
 
 const DASHBOARD_SOURCES: { source: string; barClass: string }[] = [
   { source: 'Meta Ads', barClass: 'bar-meta' },
+  { source: 'Website', barClass: 'bar-website' },
   { source: 'Referral', barClass: 'bar-referral' },
   { source: 'Phone Call', barClass: 'bar-phone' },
   { source: 'Other', barClass: 'bar-other' },
