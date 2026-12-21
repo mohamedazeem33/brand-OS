@@ -195,3 +195,112 @@ $$;
 
 REVOKE ALL ON FUNCTION public.check_website_lead_rate_limit(text, integer, integer) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.check_website_lead_rate_limit(text, integer, integer) TO service_role;
+
+-- 6. Atomic Website Lead Creation RPC (idempotency claim + specialization round-robin + lead & note insert)
+CREATE OR REPLACE FUNCTION public.create_website_lead_atomic(
+  p_idempotency_key text,
+  p_name text,
+  p_phone text,
+  p_email text,
+  p_service text,
+  p_specialization text,
+  p_website_metadata jsonb,
+  p_initial_note text DEFAULT NULL
+)
+RETURNS TABLE (
+  created boolean,
+  duplicate boolean
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_clean_key text;
+  v_admin_id uuid;
+  v_assigned_to uuid;
+  v_lead_id uuid;
+  v_clean_note text;
+BEGIN
+  v_clean_key := NULLIF(btrim(COALESCE(p_idempotency_key, '')), '');
+  IF v_clean_key IS NULL THEN
+    RAISE EXCEPTION 'Idempotency key is required.';
+  END IF;
+
+  -- Serialize concurrent requests claiming the exact same idempotency_key across all
+  -- Edge Function instances. Lock order is always idempotency_key -> specialization pool
+  -- (via assign_next_salesperson), preventing deadlocks.
+  PERFORM pg_advisory_xact_lock(hashtext('website_lead_idemp:' || v_clean_key));
+
+  -- Re-check idempotency inside the lock BEFORE advancing round-robin rotation.
+  IF EXISTS (
+    SELECT 1
+    FROM public.leads
+    WHERE idempotency_key = v_clean_key
+  ) THEN
+    RETURN QUERY SELECT false, true;
+    RETURN;
+  END IF;
+
+  -- Resolve earliest active admin as system creator before touching rotation.
+  SELECT id INTO v_admin_id
+  FROM public.profiles
+  WHERE role = 'admin'
+    AND is_active = true
+  ORDER BY created_at ASC
+  LIMIT 1;
+
+  IF v_admin_id IS NULL THEN
+    RAISE EXCEPTION 'No active admin profile found to assign as lead creator.';
+  END IF;
+
+  -- Advance specialization-based round-robin inside this same transaction.
+  -- If the subsequent lead or note INSERT fails, PostgreSQL rolls back the entire
+  -- transaction including profiles.last_assigned_at, so no routing slot is consumed.
+  v_assigned_to := public.assign_next_salesperson(p_specialization);
+
+  INSERT INTO public.leads (
+    name,
+    phone,
+    email,
+    source,
+    service,
+    status,
+    notes,
+    meta_lead_id,
+    meta_form_responses,
+    idempotency_key,
+    website_metadata,
+    received_at,
+    assigned_to,
+    created_by
+  ) VALUES (
+    p_name,
+    p_phone,
+    NULLIF(btrim(COALESCE(p_email, '')), ''),
+    'Website',
+    COALESCE(NULLIF(btrim(COALESCE(p_service, '')), ''), 'Not specified'),
+    'new',
+    '',
+    NULL,
+    NULL,
+    v_clean_key,
+    p_website_metadata,
+    now(),
+    v_assigned_to,
+    v_admin_id
+  )
+  RETURNING id INTO v_lead_id;
+
+  v_clean_note := NULLIF(btrim(COALESCE(p_initial_note, '')), '');
+  IF v_clean_note IS NOT NULL THEN
+    INSERT INTO public.lead_notes (lead_id, author_id, content)
+    VALUES (v_lead_id, v_admin_id, '[Website Enquiry] ' || v_clean_note);
+  END IF;
+
+  RETURN QUERY SELECT true, false;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.create_website_lead_atomic(text, text, text, text, text, text, jsonb, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.create_website_lead_atomic(text, text, text, text, text, text, jsonb, text) TO service_role;

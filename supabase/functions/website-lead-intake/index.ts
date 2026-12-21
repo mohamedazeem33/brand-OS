@@ -170,7 +170,7 @@ Deno.serve(async (req: Request) => {
 
     const supabase = adminClient();
 
-    // 6. Durable Rate Limiting (per hashed IP + per site/phone)
+    // 6. IP Abuse Protection (runs first to guard against flood/probing from a single IP)
     const ipHash = await sha256Hex(`ip:${extractClientIp(req)}`);
     const { data: ipAllowed, error: ipRlErr } = await supabase.rpc(
       "check_website_lead_rate_limit",
@@ -189,6 +189,24 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ success: false, error: "Too many requests. Please try again later." }, 429, matchedOrigin);
     }
 
+    // 7. Idempotency pre-check BEFORE phone quota so legitimate retries of an already-accepted
+    //    submission never consume phone submission quota or advance round-robin routing.
+    const idempotencyKey = await resolveIdempotencyKey(leadData);
+    const { data: existingIdemp, error: idempErr } = await supabase
+      .from("leads")
+      .select("id")
+      .eq("idempotency_key", idempotencyKey)
+      .maybeSingle();
+
+    if (idempErr) {
+      console.error("[website-lead-intake] Idempotency lookup failed:", idempErr.message);
+      return jsonResponse({ success: false, error: "Could not process request. Please try again." }, 500, matchedOrigin);
+    }
+    if (existingIdemp) {
+      return jsonResponse({ success: true, duplicate: true }, 200, matchedOrigin);
+    }
+
+    // 8. Phone Submission Quota (applies only to new submissions, never already-accepted retries)
     const phoneHash = await sha256Hex(`phone:${leadData.siteKey}:${leadData.normalizedPhone}`);
     const { data: phoneAllowed, error: phoneRlErr } = await supabase.rpc(
       "check_website_lead_rate_limit",
@@ -207,95 +225,31 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ success: false, error: "Too many submissions for this phone number. Please try again later." }, 429, matchedOrigin);
     }
 
-    // 7. Idempotency key pre-check (avoids consuming round-robin slot on duplicate retry)
-    const idempotencyKey = await resolveIdempotencyKey(leadData);
-    const { data: existingIdemp, error: idempErr } = await supabase
-      .from("leads")
-      .select("id")
-      .eq("idempotency_key", idempotencyKey)
-      .maybeSingle();
+    // 9. Atomic Idempotency Claim + Specialization Round-Robin + Lead & Note Creation
+    //    Guarantees concurrent identical requests create at most 1 lead, advance round-robin
+    //    at most once, and roll back routing on any insert failure.
+    const { data: atomicRows, error: atomicError } = await supabase.rpc(
+      "create_website_lead_atomic",
+      {
+        p_idempotency_key: idempotencyKey,
+        p_name: leadData.name,
+        p_phone: leadData.phone,
+        p_email: leadData.email,
+        p_service: leadData.service,
+        p_specialization: leadData.specialization,
+        p_website_metadata: leadData.websiteMetadata,
+        p_initial_note: leadData.message || null,
+      },
+    );
 
-    if (idempErr) {
-      console.error("[website-lead-intake] Idempotency lookup failed:", idempErr.message);
-      return jsonResponse({ success: false, error: "Could not process request. Please try again." }, 500, matchedOrigin);
-    }
-    if (existingIdemp) {
-      return jsonResponse({ success: true, duplicate: true }, 200, matchedOrigin);
-    }
-
-    // 8. Reuse existing specialization-based round-robin assignment
-    let assignedTo: string | null = null;
-    const rpcArgs = leadData.specialization
-      ? { p_specialization: leadData.specialization }
-      : undefined;
-    const { data: nextSalesId, error: rpcError } = rpcArgs
-      ? await supabase.rpc("assign_next_salesperson", rpcArgs)
-      : await supabase.rpc("assign_next_salesperson");
-
-    if (rpcError) {
-      console.error("[website-lead-intake] assign_next_salesperson warning:", rpcError.message);
-    } else if (nextSalesId) {
-      assignedTo = nextSalesId;
-    }
-
-    // 9. Resolve active admin profile as system lead creator
-    const { data: adminProfile, error: adminErr } = await supabase
-      .from("profiles")
-      .select("id")
-      .eq("role", "admin")
-      .eq("is_active", true)
-      .order("created_at", { ascending: true })
-      .limit(1)
-      .maybeSingle();
-
-    if (adminErr || !adminProfile?.id) {
-      console.error("[website-lead-intake] Active admin creator lookup failed:", adminErr?.message || "none found");
-      return jsonResponse({ success: false, error: "Could not process request. Please try again." }, 500, matchedOrigin);
-    }
-
-    // 10. Insert Website lead (preserving Meta fields as NULL)
-    const { data: createdLead, error: insertError } = await supabase
-      .from("leads")
-      .insert({
-        name: leadData.name,
-        phone: leadData.phone,
-        email: leadData.email,
-        source: "Website",
-        service: leadData.service,
-        status: "new",
-        notes: "",
-        meta_lead_id: null,
-        meta_form_responses: null,
-        idempotency_key: idempotencyKey,
-        website_metadata: leadData.websiteMetadata,
-        received_at: new Date().toISOString(),
-        assigned_to: assignedTo,
-        created_by: adminProfile.id,
-      })
-      .select("id")
-      .maybeSingle();
-
-    if (insertError) {
-      if (insertError.code === "23505") {
-        // Concurrent duplicate request — return minimal idempotent success without exposing PII
-        return jsonResponse({ success: true, duplicate: true }, 200, matchedOrigin);
-      }
-      console.error("[website-lead-intake] Lead insert failed:", insertError.message);
+    if (atomicError) {
+      console.error("[website-lead-intake] Atomic lead creation failed:", atomicError.message);
       return jsonResponse({ success: false, error: "Could not submit enquiry. Please try again." }, 500, matchedOrigin);
     }
 
-    // 11. Save optional visitor message as an initial timestamped lead note
-    if (createdLead?.id && leadData.message) {
-      const { error: noteError } = await supabase
-        .from("lead_notes")
-        .insert({
-          lead_id: createdLead.id,
-          author_id: adminProfile.id,
-          content: `[Website Enquiry] ${leadData.message}`,
-        });
-      if (noteError) {
-        console.error("[website-lead-intake] Initial note insert warning:", noteError.message);
-      }
+    const resultRow = Array.isArray(atomicRows) ? atomicRows[0] : atomicRows;
+    if (resultRow?.duplicate) {
+      return jsonResponse({ success: true, duplicate: true }, 200, matchedOrigin);
     }
 
     return jsonResponse({ success: true, duplicate: false }, 201, matchedOrigin);
