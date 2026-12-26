@@ -111,6 +111,7 @@ import {
 } from '@/lib/attendanceUtils';
 
 type SalesSpecialization = 'performance_marketing' | 'personal_branding';
+type SalespersonSpecialization = SalesSpecialization | 'both';
 const salesSpecializations: { id: SalesSpecialization; label: string }[] = [
   { id: 'performance_marketing', label: 'Performance Marketing' },
   { id: 'personal_branding', label: 'Personal Branding' },
@@ -119,6 +120,16 @@ const specializationLabels: Record<SalesSpecialization, string> = {
   performance_marketing: 'Performance Marketing',
   personal_branding: 'Personal Branding',
 };
+const salespersonSpecializations: { id: SalespersonSpecialization; label: string }[] = [
+  { id: 'performance_marketing', label: 'Performance Marketing' },
+  { id: 'personal_branding', label: 'Personal Branding' },
+  { id: 'both', label: 'Both (PM & PB)' },
+];
+const salespersonSpecializationLabels: Record<SalespersonSpecialization, string> = {
+  performance_marketing: 'Performance Marketing',
+  personal_branding: 'Personal Branding',
+  both: 'Both (PM & PB)',
+};
 
 type Profile = {
   id: string;
@@ -126,7 +137,7 @@ type Profile = {
   full_name: string;
   role: string;
   is_active: boolean;
-  specialization?: SalesSpecialization | null;
+  specialization?: SalespersonSpecialization | null;
 };
 
 type Lead = {
@@ -1351,8 +1362,8 @@ function Workspace({
       {isAdmin && page === 'team' && (
         <TeamView
           profile={profile}
-          salesSpecializations={salesSpecializations}
-          specializationLabels={specializationLabels}
+          salesSpecializations={salespersonSpecializations}
+          specializationLabels={salespersonSpecializationLabels}
           friendlyError={friendlyError}
         />
       )}

@@ -135,4 +135,28 @@ test('7. src/styles/team.css scopes all CSS selectors under .topbar.topbar-team,
   assert.deepEqual(unscoped, [], `Found unscoped CSS selectors: ${unscoped.join('; ')}`);
 });
 
+test('8. Team UI supports Both salesperson specialization while keeping Settings source pools strictly PM/PB', () => {
+  assert.match(
+    teamModalsSource,
+    /export type TeamSalesSpecialization = 'performance_marketing' \| 'personal_branding' \| 'both'/,
+  );
+  assert.match(appSource, /id: 'both', label: 'Both \(PM & PB\)'/);
+  assert.match(appSource, /salesSpecializations=\{salespersonSpecializations\}/);
+  assert.match(appSource, /specializationLabels=\{salespersonSpecializationLabels\}/);
+  assert.match(appSource, /<SettingsView[\s\S]*?salesSpecializations=\{salesSpecializations\}/);
+  assert.match(appSource, /<SettingsView[\s\S]*?specializationLabels=\{specializationLabels\}/);
+  const settingsViewSource = fs.readFileSync(
+    path.join(repoRoot, 'src', 'components', 'settings', 'SettingsView.tsx'),
+    'utf8',
+  );
+  assert.match(
+    settingsViewSource,
+    /p\.specialization === 'performance_marketing' \|\| p\.specialization === 'both'/,
+  );
+  assert.match(
+    settingsViewSource,
+    /p\.specialization === 'personal_branding' \|\| p\.specialization === 'both'/,
+  );
+});
+
 console.log(`\nAll ${passed} Team view & modal tests passed.`);

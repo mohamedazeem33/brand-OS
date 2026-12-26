@@ -21,6 +21,7 @@ const TAHA_PAGE_ID = "909333612260598";
 const FORM_ID_REGEX = /^\d{14,18}$/;
 const ALLOWED_ROLES = ["sales", "editor", "script_writer", "social_media_manager", "finance", "employee"];
 const ALLOWED_SPECIALIZATIONS = ["performance_marketing", "personal_branding"];
+const ALLOWED_SALESPERSON_SPECIALIZATIONS = ["performance_marketing", "personal_branding", "both"];
 
 function secureCompare(a, b) {
   if (typeof a !== "string" || typeof b !== "string") return false;
@@ -39,6 +40,14 @@ function normalizeSpecialization(val) {
   const clean = val.trim().toLowerCase();
   if (!clean) return null;
   return ALLOWED_SPECIALIZATIONS.includes(clean) ? clean : "INVALID";
+}
+
+function normalizeSalespersonSpecialization(val) {
+  if (val === undefined || val === null || val === "") return null;
+  if (typeof val !== "string") return "INVALID";
+  const clean = val.trim().toLowerCase();
+  if (!clean) return null;
+  return ALLOWED_SALESPERSON_SPECIALIZATIONS.includes(clean) ? clean : "INVALID";
 }
 
 function canonicalizeFormPayload(data) {
@@ -99,6 +108,8 @@ function createSimulationEnv() {
         is_active: true,
         specialization: "performance_marketing",
         last_assigned_at: null,
+        last_pm_assigned_at: null,
+        last_pb_assigned_at: null,
         created_at: "2026-10-30T12:16:37.000Z",
       },
     ],
@@ -152,17 +163,25 @@ function createSimulationEnv() {
 
     try {
       await new Promise((resolve) => setTimeout(resolve, 2));
+      const tsField = cleanSpec === "performance_marketing"
+        ? "last_pm_assigned_at"
+        : cleanSpec === "personal_branding"
+          ? "last_pb_assigned_at"
+          : "last_assigned_at";
+
       const eligible = state.profiles
         .filter((p) => {
           if (p.role !== "sales" || !p.is_active) return false;
-          if (cleanSpec !== null && p.specialization !== cleanSpec) return false;
+          if (cleanSpec !== null && p.specialization !== cleanSpec && p.specialization !== "both") return false;
           return true;
         })
         .sort((a, b) => {
-          if (a.last_assigned_at === null && b.last_assigned_at !== null) return -1;
-          if (a.last_assigned_at !== null && b.last_assigned_at === null) return 1;
-          if (a.last_assigned_at !== b.last_assigned_at) {
-            return String(a.last_assigned_at).localeCompare(String(b.last_assigned_at));
+          const aTs = a[tsField] ?? null;
+          const bTs = b[tsField] ?? null;
+          if (aTs === null && bTs !== null) return -1;
+          if (aTs !== null && bTs === null) return 1;
+          if (aTs !== bTs) {
+            return String(aTs).localeCompare(String(bTs));
           }
           return String(a.created_at).localeCompare(String(b.created_at));
         });
@@ -170,7 +189,10 @@ function createSimulationEnv() {
       const selected = eligible[0] ?? null;
       if (!selected) return null;
 
-      selected.last_assigned_at = nextIso();
+      const ts = nextIso();
+      selected.last_assigned_at = ts;
+      if (cleanSpec === "performance_marketing") selected.last_pm_assigned_at = ts;
+      else if (cleanSpec === "personal_branding") selected.last_pb_assigned_at = ts;
       return selected.id;
     } finally {
       state.advisoryLocks.delete(lockKey);
@@ -184,7 +206,7 @@ function createSimulationEnv() {
 
     if (method === "POST") {
       const role = body.role;
-      const spec = normalizeSpecialization(body.specialization);
+      const spec = normalizeSalespersonSpecialization(body.specialization);
       if (!ALLOWED_ROLES.includes(role)) return { status: 400, error: "Invalid role." };
       if (spec === "INVALID") return { status: 400, error: "Invalid sales specialization." };
       if (role !== "sales" && spec !== null) {
@@ -198,7 +220,9 @@ function createSimulationEnv() {
         is_active: true,
         specialization: role === "sales" ? spec : null,
         last_assigned_at: null,
-        created_at: nextIso(),
+        last_pm_assigned_at: null,
+        last_pb_assigned_at: null,
+        created_at: body.created_at || nextIso(),
       };
       state.profiles.push(newProfile);
       return { status: 200, success: true, profile: newProfile };
@@ -207,7 +231,7 @@ function createSimulationEnv() {
     if (method === "PATCH" && body.action === "set_specialization") {
       const target = state.profiles.find((p) => p.id === body.user_id);
       if (!target) return { status: 404, error: "Employee not found." };
-      const spec = normalizeSpecialization(body.specialization);
+      const spec = normalizeSalespersonSpecialization(body.specialization);
       if (spec === "INVALID") return { status: 400, error: "Invalid sales specialization." };
       if (target.role !== "sales" && spec !== null) {
         return { status: 400, error: "Only sales profiles can be assigned a specialization." };
@@ -427,9 +451,30 @@ console.log("Running Specialization-Based Lead Routing & Pool Round-Robin Tests.
     path.join(repoRoot, "src/components/settings/MetaFormsSection.tsx"),
     "utf8"
   );
+  const settingsViewTsx = fs.readFileSync(
+    path.join(repoRoot, "src/components/settings/SettingsView.tsx"),
+    "utf8"
+  );
   assert.match(teamViewTsx, /set_specialization/);
   assert.match(metaFormsTsx, /set_meta_form_specialization/);
   assert.match(appTsx, /saveLead\s*=\s*async\s*\(\s*form:\s*LeadForm,\s*id\?:\s*string/);
+
+  // Both salesperson specialization migration & UI invariants
+  const bothMigSql = fs.readFileSync(
+    path.join(repoRoot, "supabase/migrations/20261226230000_add_both_salesperson_specialization.sql"),
+    "utf8"
+  );
+  assert.match(bothMigSql, /'performance_marketing', 'personal_branding', 'both'/);
+  assert.match(bothMigSql, /ADD COLUMN IF NOT EXISTS last_pm_assigned_at timestamptz/i);
+  assert.match(bothMigSql, /ADD COLUMN IF NOT EXISTS last_pb_assigned_at timestamptz/i);
+  assert.match(bothMigSql, /specialization IN \('performance_marketing', 'both'\)/);
+  assert.match(bothMigSql, /specialization IN \('personal_branding', 'both'\)/);
+  assert.match(bothMigSql, /REVOKE EXECUTE ON FUNCTION public\.assign_next_salesperson\(text\) FROM PUBLIC, anon, authenticated/i);
+  assert.match(bothMigSql, /GRANT EXECUTE ON FUNCTION public\.assign_next_salesperson\(text\) TO service_role/i);
+  assert.match(teamAdminTs, /ALLOWED_SALESPERSON_SPECIALIZATIONS\s*=\s*\["performance_marketing", "personal_branding", "both"\]/);
+  assert.match(teamAdminTs, /normalizeSalespersonSpecialization/);
+  assert.match(settingsViewTsx, /p\.specialization === 'performance_marketing' \|\| p\.specialization === 'both'/);
+  assert.match(settingsViewTsx, /p\.specialization === 'personal_branding' \|\| p\.specialization === 'both'/);
 }
 console.log("PASS 0: Migration SQL, Edge Function, and UI source invariants verified");
 
@@ -820,4 +865,117 @@ console.log("PASS 12: Manual lead creation and assignment behavior unchanged");
 }
 console.log("PASS 13: Admin-only authorization and non-sales specialization clearing enforced");
 
-console.log("\nALL SPECIALIZATION ROUTING TESTS PASSED SUCCESSFULLY (14/14 checks).\n");
+// ============================================================================
+// 14. 'both' Salesperson Pool Eligibility, Independence & Source Restrictions
+// ============================================================================
+{
+  const env = createSimulationEnv();
+  const admin = env.state.profiles[0];
+  // Remove seeded Anu so we test the exact 4-person scenario cleanly
+  env.state.profiles = [admin];
+
+  env.callTeamAdmin(admin, "POST", { id: "kumar", email: "kumar@taha.in", full_name: "Kumar", role: "sales", specialization: "both", created_at: "2026-11-01T01:00:00Z" });
+  env.callTeamAdmin(admin, "POST", { id: "ravi", email: "ravi@taha.in", full_name: "Ravi", role: "sales", specialization: "performance_marketing", created_at: "2026-11-01T02:00:00Z" });
+  env.callTeamAdmin(admin, "POST", { id: "arun", email: "arun@taha.in", full_name: "Arun", role: "sales", specialization: "both", created_at: "2026-11-01T03:00:00Z" });
+  env.callTeamAdmin(admin, "POST", { id: "priya", email: "priya@taha.in", full_name: "Priya", role: "sales", specialization: "personal_branding", created_at: "2026-11-01T04:00:00Z" });
+
+  // Register PM & PB Meta forms
+  assert.equal(env.callTeamAdmin(admin, "PATCH", { action: "set_meta_form_specialization", form_id: "1637296224563893", specialization: "performance_marketing" }).status, 200);
+  assert.equal(env.callTeamAdmin(admin, "PATCH", { action: "verify_and_register_meta_form", form_id: "5566778899001122", custom_name: "PB Form", specialization: "personal_branding" }).status, 200);
+
+  // Meta forms and Website intake MUST reject 'both' as a target source pool
+  assert.equal(env.callTeamAdmin(admin, "PATCH", { action: "set_meta_form_specialization", form_id: "1637296224563893", specialization: "both" }).status, 400);
+  assert.equal(env.callTeamAdmin(admin, "PATCH", { action: "verify_and_register_meta_form", form_id: "9988776655443322", custom_name: "Bad Both Form", specialization: "both" }).status, 400);
+  await assert.rejects(() => env.assignNextSalesperson("both"), /Invalid salesperson specialization: both/);
+
+  // Non-sales cannot use 'both'
+  assert.equal(env.callTeamAdmin(admin, "POST", { id: "ed-both", email: "edboth@taha.in", full_name: "Editor Both", role: "editor", specialization: "both" }).status, 400);
+
+  // Independent PM & PB sequences
+  const pmSeq = [];
+  for (let i = 1; i <= 6; i++) {
+    const res = await env.processWebhook(
+      { "x-webhook-secret": "test-make-webhook-secret-value" },
+      { page_id: TAHA_PAGE_ID, form_id: "1637296224563893", meta_lead_id: `both-pm-${i}`, name: `PM ${i}`, phone: `+91980000100${i}` }
+    );
+    assert.equal(res.status, 201);
+    pmSeq.push(res.lead.assigned_to);
+  }
+  assert.deepEqual(pmSeq, ["kumar", "ravi", "arun", "kumar", "ravi", "arun"], "PM sequence must be independent and never include Priya");
+
+  // Uneven burst of 4 more PM leads must NOT disturb PB queue order
+  for (let i = 7; i <= 10; i++) {
+    await env.processWebhook(
+      { "x-webhook-secret": "test-make-webhook-secret-value" },
+      { page_id: TAHA_PAGE_ID, form_id: "1637296224563893", meta_lead_id: `both-pm-${i}`, name: `PM ${i}`, phone: `+9198000010${i}` }
+    );
+  }
+
+  const pbSeq = [];
+  for (let i = 1; i <= 6; i++) {
+    const res = await env.processWebhook(
+      { "x-webhook-secret": "test-make-webhook-secret-value" },
+      { page_id: TAHA_PAGE_ID, form_id: "5566778899001122", meta_lead_id: `both-pb-${i}`, name: `PB ${i}`, phone: `+91980000200${i}` }
+    );
+    assert.equal(res.status, 201);
+    pbSeq.push(res.lead.assigned_to);
+  }
+  assert.deepEqual(pbSeq, ["kumar", "arun", "priya", "kumar", "arun", "priya"], "PB sequence must be independent of PM traffic and never include Ravi");
+
+  // Settings poolCounts counts 'both' in BOTH pools
+  const activeSales = env.state.profiles.filter((p) => p.role === "sales" && p.is_active);
+  const pmCount = activeSales.filter((p) => p.specialization === "performance_marketing" || p.specialization === "both").length;
+  const pbCount = activeSales.filter((p) => p.specialization === "personal_branding" || p.specialization === "both").length;
+  assert.equal(pmCount, 3);
+  assert.equal(pbCount, 3);
+
+  // Deactivating a 'both' rep excludes them from both pools
+  assert.equal(env.callTeamAdmin(admin, "PATCH", { action: "toggle_active", user_id: "arun", is_active: false }).status, 200);
+  const pmAfterDeact = [await env.assignNextSalesperson("performance_marketing"), await env.assignNextSalesperson("performance_marketing")];
+  const pbAfterDeact = [await env.assignNextSalesperson("personal_branding"), await env.assignNextSalesperson("personal_branding")];
+  assert.ok(!pmAfterDeact.includes("arun") && !pbAfterDeact.includes("arun"), "Inactive 'both' rep must be excluded from both pools");
+
+  // Transition tests: Both -> PM, Both -> PB, PM -> Both, PB -> PM preserve existing leads
+  const leadOwnedByKumar = env.state.leads.find((l) => l.assigned_to === "kumar");
+  assert.ok(leadOwnedByKumar);
+
+  // Kumar: Both -> PM (leaves PB immediately, stays in PM)
+  assert.equal(env.callTeamAdmin(admin, "PATCH", { action: "set_specialization", user_id: "kumar", specialization: "performance_marketing" }).status, 200);
+  assert.equal(await env.assignNextSalesperson("personal_branding"), "priya");
+  assert.equal(await env.assignNextSalesperson("personal_branding"), "priya");
+
+  // Kumar: PM -> PB (leaves PM, joins PB)
+  assert.equal(env.callTeamAdmin(admin, "PATCH", { action: "set_specialization", user_id: "kumar", specialization: "personal_branding" }).status, 200);
+  assert.equal(await env.assignNextSalesperson("performance_marketing"), "ravi");
+  assert.equal(await env.assignNextSalesperson("performance_marketing"), "ravi");
+
+  // Ravi: PM -> Both (joins PB too)
+  assert.equal(env.callTeamAdmin(admin, "PATCH", { action: "set_specialization", user_id: "ravi", specialization: "both" }).status, 200);
+  assert.equal(await env.assignNextSalesperson("personal_branding"), "ravi", "Newly added 'both' rep enters PB pool immediately");
+
+  // Priya: PB -> PM (leaves PB, joins PM)
+  assert.equal(env.callTeamAdmin(admin, "PATCH", { action: "set_specialization", user_id: "priya", specialization: "performance_marketing" }).status, 200);
+  assert.equal(await env.assignNextSalesperson("performance_marketing"), "priya", "PB -> PM rep enters PM pool immediately");
+
+  // Existing lead ownership NEVER changed
+  assert.equal(leadOwnedByKumar.assigned_to, "kumar");
+
+  // Concurrent PM + PB assignments with active 'both' rep do not duplicate or skip
+  const concurrentResults = await Promise.all([
+    env.assignNextSalesperson("performance_marketing"),
+    env.assignNextSalesperson("performance_marketing"),
+    env.assignNextSalesperson("personal_branding"),
+    env.assignNextSalesperson("personal_branding"),
+  ]);
+  assert.equal(new Set(concurrentResults.slice(0, 2)).size, 2);
+  assert.equal(new Set(concurrentResults.slice(2, 4)).size, 2);
+
+  // Also verify website-admin helper & frontend websiteIntegrations reject 'both'
+  const webAdminHelpersTs = fs.readFileSync(path.join(repoRoot, "supabase/functions/website-admin/helpers.ts"), "utf8");
+  assert.doesNotMatch(webAdminHelpersTs, /"both"/);
+  const webIntTs = fs.readFileSync(path.join(repoRoot, "src/lib/websiteIntegrations.ts"), "utf8");
+  assert.doesNotMatch(webIntTs, /'both'/);
+}
+console.log("PASS 14: 'both' eligibility, independent PM/PB queues, all 4 transitions, Settings counts, and source restrictions verified");
+
+console.log("\nALL SPECIALIZATION ROUTING TESTS PASSED SUCCESSFULLY (15/15 checks).\n");

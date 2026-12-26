@@ -41,7 +41,7 @@ export type SettingsProfile = {
   full_name: string;
   role: string;
   is_active: boolean;
-  specialization?: SettingsSalesSpecialization | null;
+  specialization?: SettingsSalesSpecialization | 'both' | null;
 };
 
 export function SettingsView({
@@ -328,10 +328,11 @@ export function SettingsView({
   const poolCounts = useMemo<Record<SettingsSalesSpecialization, number>>(
     () => ({
       performance_marketing: activeSalesProfiles.filter(
-        (p) => p.specialization === 'performance_marketing',
+        (p) =>
+          p.specialization === 'performance_marketing' || p.specialization === 'both',
       ).length,
       personal_branding: activeSalesProfiles.filter(
-        (p) => p.specialization === 'personal_branding',
+        (p) => p.specialization === 'personal_branding' || p.specialization === 'both',
       ).length,
     }),
     [activeSalesProfiles],
