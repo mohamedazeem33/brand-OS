@@ -20,6 +20,10 @@ const registryMigSql = fs.readFileSync(
   path.join(repoRoot, 'supabase/migrations/20261221170000_create_website_integrations.sql'),
   'utf8',
 );
+const bothSpecMigSql = fs.readFileSync(
+  path.join(repoRoot, 'supabase/migrations/20261226230000_add_both_salesperson_specialization.sql'),
+  'utf8',
+);
 
 function docker(args, opts = {}) {
   return execFileSync('docker', args, { encoding: 'utf8', timeout: 30000, ...opts }).trim();
@@ -138,7 +142,8 @@ try {
   // Apply our new migrations
   psql(migSql);
   psql(registryMigSql);
-  console.log('PASS 1: Applied website_lead_intake & create_website_integrations migrations cleanly on PostgreSQL 16');
+  psql(bothSpecMigSql);
+  console.log('PASS 1: Applied website_lead_intake, create_website_integrations & add_both_salesperson_specialization migrations cleanly on PostgreSQL 16');
 
   // Seed disposable users
   psql(`
@@ -264,7 +269,7 @@ try {
 
   // TEST 6: Two SIMULTANEOUS concurrent requests with the same idempotency_key + phone bucket
   // create exactly 1 lead, advance round-robin exactly ONCE, and consume ONLY 1 phone quota entry
-  psql(`UPDATE public.profiles SET last_assigned_at = NULL WHERE id IN ('${PM_SALES_1}', '${PM_SALES_2}');`);
+  psql(`UPDATE public.profiles SET last_assigned_at = NULL, last_pm_assigned_at = NULL, last_pb_assigned_at = NULL WHERE id IN ('${PM_SALES_1}', '${PM_SALES_2}');`);
   const concurrentPhoneBucket = 'phone:concurrent-atomic-test';
   const concurrentSql = `
     BEGIN;
@@ -492,7 +497,130 @@ try {
   assert.equal(toggled, 'f', 'Deactivation immediately marks website inactive');
   console.log('PASS 8: Website integrations registry RLS, server-only writes, duplicate guards, immutable site_key & deactivation verified');
 
-  console.log('\nALL ISOLATED POSTGRESQL 16 WEBSITE LEAD INTEGRATION TESTS PASSED (8/8).\n');
+  // TEST 9: Dynamic PM / PB / BOTH salesperson pools & independent round-robin queues on real PG16
+  const KUMAR_ID = '44444444-4444-4444-8444-444444444401';
+  const RAVI_ID = '44444444-4444-4444-8444-444444444402';
+  const ARUN_ID = '44444444-4444-4444-8444-444444444403';
+  const PRIYA_ID = '44444444-4444-4444-8444-444444444404';
+  const EDITOR_ID = '44444444-4444-4444-8444-444444444405';
+
+  // Deactivate previous seed reps so only the 4-rep test roster participates
+  psql(`
+    UPDATE public.profiles SET is_active = false WHERE id IN ('${PM_SALES_1}', '${PM_SALES_2}', '${PB_SALES_1}');
+    INSERT INTO auth.users (id, email) VALUES
+      ('${KUMAR_ID}', 'kumar@local.test'),
+      ('${RAVI_ID}', 'ravi@local.test'),
+      ('${ARUN_ID}', 'arun@local.test'),
+      ('${PRIYA_ID}', 'priya@local.test'),
+      ('${EDITOR_ID}', 'editor@local.test');
+    UPDATE public.profiles SET role = 'sales', full_name = 'Kumar', is_active = true, specialization = 'both', created_at = '2026-11-01T01:00:00Z' WHERE id = '${KUMAR_ID}';
+    UPDATE public.profiles SET role = 'sales', full_name = 'Ravi', is_active = true, specialization = 'performance_marketing', created_at = '2026-11-01T02:00:00Z' WHERE id = '${RAVI_ID}';
+    UPDATE public.profiles SET role = 'sales', full_name = 'Arun', is_active = true, specialization = 'both', created_at = '2026-11-01T03:00:00Z' WHERE id = '${ARUN_ID}';
+    UPDATE public.profiles SET role = 'sales', full_name = 'Priya', is_active = true, specialization = 'personal_branding', created_at = '2026-11-01T04:00:00Z' WHERE id = '${PRIYA_ID}';
+    UPDATE public.profiles SET role = 'editor', full_name = 'Editor', is_active = true, specialization = NULL WHERE id = '${EDITOR_ID}';
+  `);
+
+  // Constraints: non-sales cannot use 'both'; website_integrations rejects 'both'; assign_next_salesperson('both') rejected
+  expectFail(
+    `UPDATE public.profiles SET specialization = 'both' WHERE id = '${EDITOR_ID}';`,
+    /profiles_sales_only_specialization_check/,
+    'Non-sales profile cannot hold both specialization',
+  );
+  expectFail(
+    `BEGIN; SET LOCAL ROLE service_role; SELECT set_config('request.jwt.claim.role', 'service_role', true); INSERT INTO public.website_integrations (name, site_key, primary_origin, allowed_origins, default_specialization, created_by) VALUES ('Bad Both Site', 'site_both111122223333', 'https://both.tahamedia.in', ARRAY['https://both.tahamedia.in'], 'both', '${ADMIN_ID}'); COMMIT;`,
+    /website_integrations_default_specialization_check/,
+    'website_integrations rejects both as source specialization',
+  );
+  expectFail(
+    `BEGIN; SET LOCAL ROLE service_role; SELECT set_config('request.jwt.claim.role', 'service_role', true); SELECT public.assign_next_salesperson('both'); COMMIT;`,
+    /Invalid salesperson specialization: both/,
+    'assign_next_salesperson rejects both as target pool',
+  );
+  expectFail(
+    `BEGIN; SET LOCAL ROLE authenticated; SELECT public.assign_next_salesperson('performance_marketing'); COMMIT;`,
+    /permission denied/,
+    'authenticated cannot execute assign_next_salesperson(text)',
+  );
+
+  // Independent PM sequence (6 leads via create_website_lead_atomic)
+  const pmSeqPg = [];
+  for (let i = 1; i <= 6; i++) {
+    asServiceRole(`SELECT * FROM public.create_website_lead_atomic('web:both-test:pm-${i}', 'PM Visitor ${i}', '+91980010000${i}', NULL, 'Performance Marketing', 'performance_marketing', '{"version":1,"site_key":"both-test","custom_fields":[]}'::jsonb, NULL, NULL, 3600, 100);`);
+    pmSeqPg.push(psql(`SELECT assigned_to FROM public.leads WHERE idempotency_key = 'web:both-test:pm-${i}';`));
+  }
+  assert.deepEqual(pmSeqPg, [KUMAR_ID, RAVI_ID, ARUN_ID, KUMAR_ID, RAVI_ID, ARUN_ID], 'PG16 PM sequence must be Kumar -> Ravi -> Arun -> repeat');
+
+  // Verify PM traffic left last_pb_assigned_at completely NULL for Kumar and Arun
+  const pbTsBefore = psql(`SELECT count(*) FROM public.profiles WHERE id IN ('${KUMAR_ID}', '${ARUN_ID}') AND last_pb_assigned_at IS NOT NULL;`);
+  assert.equal(pbTsBefore, '0', 'PM assignments must NOT touch last_pb_assigned_at');
+
+  // Independent PB sequence (6 leads via create_website_lead_atomic)
+  const pbSeqPg = [];
+  for (let i = 1; i <= 6; i++) {
+    asServiceRole(`SELECT * FROM public.create_website_lead_atomic('web:both-test:pb-${i}', 'PB Visitor ${i}', '+91980020000${i}', NULL, 'Personal Branding', 'personal_branding', '{"version":1,"site_key":"both-test","custom_fields":[]}'::jsonb, NULL, NULL, 3600, 100);`);
+    pbSeqPg.push(psql(`SELECT assigned_to FROM public.leads WHERE idempotency_key = 'web:both-test:pb-${i}';`));
+  }
+  assert.deepEqual(pbSeqPg, [KUMAR_ID, ARUN_ID, PRIYA_ID, KUMAR_ID, ARUN_ID, PRIYA_ID], 'PG16 PB sequence must be Kumar -> Arun -> Priya -> repeat');
+
+  // Concurrent PM + PB assignments with 'both' reps
+  const [cpm1, cpm2, cpb1, cpb2] = await Promise.all([
+    psqlAsync(`BEGIN; SET LOCAL ROLE service_role; SELECT set_config('request.jwt.claim.role', 'service_role', true); SELECT public.assign_next_salesperson('performance_marketing'); COMMIT;`),
+    psqlAsync(`BEGIN; SET LOCAL ROLE service_role; SELECT set_config('request.jwt.claim.role', 'service_role', true); SELECT public.assign_next_salesperson('performance_marketing'); COMMIT;`),
+    psqlAsync(`BEGIN; SET LOCAL ROLE service_role; SELECT set_config('request.jwt.claim.role', 'service_role', true); SELECT public.assign_next_salesperson('personal_branding'); COMMIT;`),
+    psqlAsync(`BEGIN; SET LOCAL ROLE service_role; SELECT set_config('request.jwt.claim.role', 'service_role', true); SELECT public.assign_next_salesperson('personal_branding'); COMMIT;`),
+  ]);
+  const lastRow = (s) => s.split(/\r?\n/).filter(Boolean).pop();
+  assert.equal(new Set([lastRow(cpm1), lastRow(cpm2)]).size, 2, 'Concurrent PM calls must assign distinct reps');
+  assert.equal(new Set([lastRow(cpb1), lastRow(cpb2)]).size, 2, 'Concurrent PB calls must assign distinct reps');
+
+  // Snapshot existing lead ownership & verify specialization changes NEVER alter existing leads
+  const ownershipBefore = psql(`SELECT id || '=' || COALESCE(assigned_to::text, 'NULL') || '|' || notes FROM public.leads ORDER BY id;`);
+  const notesBefore = psql(`SELECT id || '=' || content FROM public.lead_notes ORDER BY id;`);
+
+  // Deactivate Arun ('both') -> excluded from both PM and PB
+  psql(`UPDATE public.profiles SET is_active = false WHERE id = '${ARUN_ID}';`);
+  const pmNoArun = [
+    asServiceRole(`SELECT public.assign_next_salesperson('performance_marketing');`),
+    asServiceRole(`SELECT public.assign_next_salesperson('performance_marketing');`),
+  ];
+  const pbNoArun = [
+    asServiceRole(`SELECT public.assign_next_salesperson('personal_branding');`),
+    asServiceRole(`SELECT public.assign_next_salesperson('personal_branding');`),
+  ];
+  assert.ok(!pmNoArun.includes(ARUN_ID) && !pbNoArun.includes(ARUN_ID), 'Inactive both rep excluded from both pools');
+
+  // Both -> PM (Kumar leaves PB immediately)
+  psql(`UPDATE public.profiles SET specialization = 'performance_marketing' WHERE id = '${KUMAR_ID}';`);
+  assert.equal(asServiceRole(`SELECT public.assign_next_salesperson('personal_branding');`), PRIYA_ID);
+  assert.equal(asServiceRole(`SELECT public.assign_next_salesperson('personal_branding');`), PRIYA_ID);
+
+  // Both -> PB (move Kumar to PB, leaves PM immediately)
+  psql(`UPDATE public.profiles SET specialization = 'personal_branding' WHERE id = '${KUMAR_ID}';`);
+  assert.equal(asServiceRole(`SELECT public.assign_next_salesperson('performance_marketing');`), RAVI_ID);
+  assert.equal(asServiceRole(`SELECT public.assign_next_salesperson('performance_marketing');`), RAVI_ID);
+
+  // PM -> Both (Ravi joins PB immediately)
+  psql(`UPDATE public.profiles SET specialization = 'both' WHERE id = '${RAVI_ID}';`);
+  assert.equal(asServiceRole(`SELECT public.assign_next_salesperson('personal_branding');`), RAVI_ID);
+
+  // PB -> PM (Priya joins PM immediately)
+  psql(`UPDATE public.profiles SET specialization = 'performance_marketing' WHERE id = '${PRIYA_ID}';`);
+  assert.equal(asServiceRole(`SELECT public.assign_next_salesperson('performance_marketing');`), PRIYA_ID);
+
+  // Legacy unmapped Meta form routing (NULL) still rotates across all active sales reps via last_assigned_at
+  const legacyBatch = [
+    asServiceRole(`SELECT public.assign_next_salesperson(NULL);`),
+    asServiceRole(`SELECT public.assign_next_salesperson(NULL);`),
+    asServiceRole(`SELECT public.assign_next_salesperson(NULL);`),
+  ];
+  assert.equal(new Set(legacyBatch).size, 3, 'Legacy NULL pool must rotate across all 3 active sales reps');
+
+  // Existing leads and notes MUST be byte-for-byte unchanged
+  assert.equal(psql(`SELECT id || '=' || COALESCE(assigned_to::text, 'NULL') || '|' || notes FROM public.leads ORDER BY id;`), ownershipBefore, 'Existing lead ownership & notes must remain unchanged');
+  assert.equal(psql(`SELECT id || '=' || content FROM public.lead_notes ORDER BY id;`), notesBefore, 'Existing lead_notes must remain unchanged');
+  console.log('PASS 9: Dynamic PM / PB / BOTH pools, independent sequences, transitions, concurrency & ownership protection verified on PG16');
+
+  console.log('\nALL ISOLATED POSTGRESQL 16 WEBSITE LEAD & SPECIALIZATION POOL TESTS PASSED (9/9).\n');
 } finally {
   try { docker(['rm', '-f', CONTAINER]); } catch { /* ignore */ }
 }

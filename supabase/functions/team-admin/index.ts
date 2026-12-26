@@ -63,7 +63,9 @@ const TAHA_PAGE_ID = "909333612260598";
 const FORM_ID_REGEX = /^\d{14,18}$/;
 const TRUSTED_PRODUCTION_APP_ORIGIN = "https://taha-media-crm.vercel.app";
 const ALLOWED_SPECIALIZATIONS = ["performance_marketing", "personal_branding"] as const;
+const ALLOWED_SALESPERSON_SPECIALIZATIONS = ["performance_marketing", "personal_branding", "both"] as const;
 type SalesSpecialization = typeof ALLOWED_SPECIALIZATIONS[number];
+type SalespersonSpecialization = typeof ALLOWED_SALESPERSON_SPECIALIZATIONS[number];
 
 function resolveTrustedInviteRedirectUrl(rawAppUrl: unknown): string | null {
   if (typeof rawAppUrl !== "string") return null;
@@ -110,6 +112,23 @@ function normalizeSpecialization(value: unknown): SalesSpecialization | null | "
   return (ALLOWED_SPECIALIZATIONS as readonly string[]).includes(clean)
     ? (clean as SalesSpecialization)
     : "INVALID";
+}
+
+function normalizeSalespersonSpecialization(value: unknown): SalespersonSpecialization | null | "INVALID" {
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value !== "string") return "INVALID";
+  const clean = value.trim().toLowerCase();
+  if (!clean) return null;
+  return (ALLOWED_SALESPERSON_SPECIALIZATIONS as readonly string[]).includes(clean)
+    ? (clean as SalespersonSpecialization)
+    : "INVALID";
+}
+
+function formatSalespersonSpecializationLabel(spec: SalespersonSpecialization | null): string {
+  if (spec === "performance_marketing") return "Performance Marketing";
+  if (spec === "personal_branding") return "Personal Branding";
+  if (spec === "both") return "Both (PM & PB)";
+  return "Unassigned";
 }
 
 function secureCompare(a: string | null | undefined, b: string | null | undefined): boolean {
@@ -289,7 +308,7 @@ Deno.serve(async (req: Request) => {
       const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
       const fullName = typeof body.full_name === "string" ? body.full_name.trim() : "";
       const role = typeof body.role === "string" ? body.role : "";
-      const parsedSpec = normalizeSpecialization(body.specialization);
+      const parsedSpec = normalizeSalespersonSpecialization(body.specialization);
 
       if (!email || !fullName) return errorResponse("Name and email are required.", 400);
       if (!ALLOWED_ROLES.includes(role)) return errorResponse("Invalid role.", 400);
@@ -1112,13 +1131,13 @@ Deno.serve(async (req: Request) => {
       if (body.action === "set_role") {
         const newRole = body.role;
         if (!ALLOWED_ROLES.includes(newRole)) return errorResponse("Invalid role.", 400);
-        const parsedSpec = body.specialization !== undefined ? normalizeSpecialization(body.specialization) : undefined;
+        const parsedSpec = body.specialization !== undefined ? normalizeSalespersonSpecialization(body.specialization) : undefined;
         if (parsedSpec === "INVALID") return errorResponse("Invalid sales specialization.", 400);
         if (newRole !== "sales" && parsedSpec !== undefined && parsedSpec !== null) {
           return errorResponse("Only sales profiles can be assigned a specialization.", 400);
         }
 
-        const roleUpdate: { role: string; specialization?: SalesSpecialization | null } = { role: newRole };
+        const roleUpdate: { role: string; specialization?: SalespersonSpecialization | null } = { role: newRole };
         if (newRole !== "sales") {
           roleUpdate.specialization = null;
         } else if (parsedSpec !== undefined) {
@@ -1137,7 +1156,7 @@ Deno.serve(async (req: Request) => {
 
       // Update sales specialization (sales role only; affects future assignments only)
       if (body.action === "set_specialization") {
-        const nextSpec = normalizeSpecialization(body.specialization);
+        const nextSpec = normalizeSalespersonSpecialization(body.specialization);
         if (nextSpec === "INVALID") return errorResponse("Invalid sales specialization.", 400);
         if (target.role !== "sales" && nextSpec !== null) {
           return errorResponse("Only sales profiles can be assigned a specialization.", 400);
@@ -1146,9 +1165,7 @@ Deno.serve(async (req: Request) => {
         const { error } = await supabase.from("profiles").update({ specialization: finalSpec }).eq("id", userId);
         if (error) return errorResponse("Could not update the specialization.", 500);
 
-        const label = finalSpec === "performance_marketing"
-          ? "Performance Marketing"
-          : (finalSpec === "personal_branding" ? "Personal Branding" : "Unassigned");
+        const label = formatSalespersonSpecializationLabel(finalSpec);
 
         return json({
           success: true,

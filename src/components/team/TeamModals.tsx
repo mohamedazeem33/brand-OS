@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 
-export type TeamSalesSpecialization = 'performance_marketing' | 'personal_branding';
+export type TeamSalesSpecialization = 'performance_marketing' | 'personal_branding' | 'both';
 
 export type TeamProfile = {
   id: string;
