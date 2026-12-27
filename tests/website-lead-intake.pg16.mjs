@@ -24,6 +24,10 @@ const bothSpecMigSql = fs.readFileSync(
   path.join(repoRoot, 'supabase/migrations/20261226230000_add_both_salesperson_specialization.sql'),
   'utf8',
 );
+const submitRpcMigSql = fs.readFileSync(
+  path.join(repoRoot, 'supabase/migrations/20261227100000_submit_website_lead_atomic.sql'),
+  'utf8',
+);
 
 function docker(args, opts = {}) {
   return execFileSync('docker', args, { encoding: 'utf8', timeout: 30000, ...opts }).trim();
@@ -143,7 +147,8 @@ try {
   psql(migSql);
   psql(registryMigSql);
   psql(bothSpecMigSql);
-  console.log('PASS 1: Applied website_lead_intake, create_website_integrations & add_both_salesperson_specialization migrations cleanly on PostgreSQL 16');
+  psql(submitRpcMigSql);
+  console.log('PASS 1: Applied website_lead_intake, create_website_integrations, add_both_salesperson_specialization & submit_website_lead_atomic migrations cleanly on PostgreSQL 16');
 
   // Seed disposable users
   psql(`
@@ -620,7 +625,107 @@ try {
   assert.equal(psql(`SELECT id || '=' || content FROM public.lead_notes ORDER BY id;`), notesBefore, 'Existing lead_notes must remain unchanged');
   console.log('PASS 9: Dynamic PM / PB / BOTH pools, independent sequences, transitions, concurrency & ownership protection verified on PG16');
 
-  console.log('\nALL ISOLATED POSTGRESQL 16 WEBSITE LEAD & SPECIALIZATION POOL TESTS PASSED (9/9).\n');
+  // TEST 10: Consolidated single-round-trip RPC public.submit_website_lead_atomic(...)
+  // Re-activate known roster: Ravi (both), Kumar (personal_branding), Priya (performance_marketing)
+  psql(`UPDATE public.profiles SET last_assigned_at = NULL, last_pm_assigned_at = NULL, last_pb_assigned_at = NULL WHERE id IN ('${KUMAR_ID}', '${RAVI_ID}', '${PRIYA_ID}');`);
+  const activePmSiteKey = 'site_fast111122223333';
+  const activePbSiteKey = 'site_fastaaaa2222bbbb';
+  const inactiveSiteKey = 'site_off0111122223333';
+  asServiceRole(`
+    INSERT INTO public.website_integrations (name, site_key, primary_origin, allowed_origins, default_specialization, is_active, created_by, updated_by)
+    VALUES
+      ('RAP Fast LP', '${activePmSiteKey}', 'https://taha-rap.vercel.app', ARRAY['https://taha-rap.vercel.app'], 'performance_marketing', true, '${ADMIN_ID}', '${ADMIN_ID}'),
+      ('PB Fast LP', '${activePbSiteKey}', 'https://taha-pb.vercel.app', ARRAY['https://taha-pb.vercel.app'], 'personal_branding', true, '${ADMIN_ID}', '${ADMIN_ID}'),
+      ('Old Inactive LP', '${inactiveSiteKey}', 'https://old-rap.vercel.app', ARRAY['https://old-rap.vercel.app'], 'performance_marketing', false, '${ADMIN_ID}', '${ADMIN_ID}');
+  `);
+
+  // 10a. Unregistered / inactive site & bad Origin rejected with zero rate-limit rows consumed
+  assert.equal(
+    asServiceRole(`SELECT outcome || '|' || COALESCE(allowed_origin, 'NULL') FROM public.submit_website_lead_atomic('site_nope111122223333', 'https://taha-rap.vercel.app', false, 'web:nope:1', 'A', '9876543210', NULL, 'PM', NULL, '{}'::jsonb, NULL, 'ip:t10-unreg', 60, 5, 'phone:t10-unreg', 3600, 3);`),
+    'unregistered_site|NULL',
+  );
+  assert.equal(
+    asServiceRole(`SELECT outcome || '|' || COALESCE(allowed_origin, 'NULL') FROM public.submit_website_lead_atomic('${inactiveSiteKey}', 'https://old-rap.vercel.app', false, 'web:off:1', 'A', '9876543210', NULL, 'PM', NULL, '{}'::jsonb, NULL, 'ip:t10-off', 60, 5, 'phone:t10-off', 3600, 3);`),
+    'unregistered_site|NULL',
+  );
+  assert.equal(
+    asServiceRole(`SELECT outcome || '|' || COALESCE(allowed_origin, 'NULL') FROM public.submit_website_lead_atomic('${activePmSiteKey}', 'https://evil.example.com', false, 'web:evil:1', 'A', '9876543210', NULL, 'PM', NULL, '{}'::jsonb, NULL, 'ip:t10-evil', 60, 5, 'phone:t10-evil', 3600, 3);`),
+    'origin_forbidden|NULL',
+  );
+  assert.equal(
+    psql(`SELECT count(*) FROM public.website_lead_rate_limits WHERE bucket_key IN ('ip:t10-unreg', 'ip:t10-off', 'ip:t10-evil');`),
+    '0',
+    'Rejected site/origin requests must NOT consume IP or phone quota',
+  );
+
+  // 10b. Unauthorized roles blocked from executing submit_website_lead_atomic
+  expectFail(
+    `BEGIN; SET LOCAL ROLE authenticated; SELECT * FROM public.submit_website_lead_atomic('${activePmSiteKey}', 'https://taha-rap.vercel.app', false, 'k', 'N', '9876543210', NULL, 'PM', NULL, '{}'::jsonb, NULL, 'ip:x', 60, 5, 'phone:x', 3600, 3); COMMIT;`,
+    /permission denied/,
+    'authenticated cannot call submit_website_lead_atomic',
+  );
+  expectFail(
+    `BEGIN; SET LOCAL ROLE anon; SELECT * FROM public.submit_website_lead_atomic('${activePmSiteKey}', 'https://taha-rap.vercel.app', false, 'k', 'N', '9876543210', NULL, 'PM', NULL, '{}'::jsonb, NULL, 'ip:x', 60, 5, 'phone:x', 3600, 3); COMMIT;`,
+    /permission denied/,
+    'anon cannot call submit_website_lead_atomic',
+  );
+
+  // 10c. Happy path enforces authoritative site_label & default_specialization (even if frontend tries to override!)
+  const happy10 = asServiceRole(`SELECT outcome || '|' || COALESCE(allowed_origin, 'NULL') FROM public.submit_website_lead_atomic('${activePmSiteKey}', 'HTTPS://TAHA-RAP.VERCEL.APP', false, 'web:${activePmSiteKey}:happy-1', 'Fast Coach', '+91 98765 00101', 'fast@coach.test', 'Personal Branding', 'personal_branding', '{"version":1,"campaign":"speed"}'::jsonb, 'Need leads fast', 'ip:t10-happy', 60, 5, 'phone:t10-happy', 3600, 3);`);
+  assert.equal(happy10, 'created|https://taha-rap.vercel.app');
+  const metaPool = psql(`SELECT (website_metadata->>'specialization_pool') || '|' || (website_metadata->>'site_label') FROM public.leads WHERE idempotency_key = 'web:${activePmSiteKey}:happy-1';`);
+  assert.equal(metaPool, 'Performance Marketing|RAP Fast LP', 'DB must enforce authoritative specialization_pool and site_label');
+  const happyNote = psql(`SELECT content FROM public.lead_notes WHERE lead_id = (SELECT id FROM public.leads WHERE idempotency_key = 'web:${activePmSiteKey}:happy-1');`);
+  assert.equal(happyNote, '[Website Enquiry] Need leads fast');
+  const happyAssignee = psql(`SELECT assigned_to FROM public.leads WHERE idempotency_key = 'web:${activePmSiteKey}:happy-1';`);
+  assert.ok([RAVI_ID, PRIYA_ID].includes(happyAssignee), 'PM site must route only to PM or Both rep (Ravi/Priya)');
+
+  // 10d. Concurrent identical submission_id (different IPs) -> 1 created, 1 duplicate, 1 phone quota, 1 lead
+  const dupKey10 = `web:${activePmSiteKey}:conc-dup-10`;
+  const concDupSql = (ip) => `
+    BEGIN; SET LOCAL ROLE service_role; SELECT set_config('request.jwt.claim.role', 'service_role', true);
+    SELECT outcome FROM public.submit_website_lead_atomic('${activePmSiteKey}', 'https://taha-rap.vercel.app', false, '${dupKey10}', 'Dup Coach', '+91 98765 00102', NULL, 'Performance Marketing', 'performance_marketing', '{"version":1}'::jsonb, NULL, '${ip}', 60, 5, 'phone:t10-dup', 3600, 3);
+    COMMIT;
+  `;
+  const [cd1, cd2] = await Promise.all([psqlAsync(concDupSql('ip:t10-dup-a')), psqlAsync(concDupSql('ip:t10-dup-b'))]);
+  assert.deepEqual([lastRow(cd1), lastRow(cd2)].sort(), ['created', 'duplicate']);
+  assert.equal(psql(`SELECT count(*) FROM public.leads WHERE idempotency_key = '${dupKey10}';`), '1');
+  assert.equal(psql(`SELECT count(*) FROM public.website_lead_rate_limits WHERE bucket_key = 'phone:t10-dup';`), '1');
+
+  // 10e. Concurrent different submission_id, SAME phone (max 3/h) -> exactly 3 created, 2 phone_rate_limited, zero deadlocks
+  const burstPhoneSql = (i) => `
+    BEGIN; SET LOCAL ROLE service_role; SELECT set_config('request.jwt.claim.role', 'service_role', true);
+    SELECT outcome FROM public.submit_website_lead_atomic('${activePbSiteKey}', 'https://taha-pb.vercel.app', false, 'web:${activePbSiteKey}:pb-burst-${i}', 'Burst ${i}', '+91 98765 00103', NULL, 'Personal Branding', 'personal_branding', '{"version":1}'::jsonb, NULL, 'ip:t10-burst-${i}', 60, 10, 'phone:t10-burst', 3600, 3);
+    COMMIT;
+  `;
+  const burstOutcomes = (await Promise.all([1, 2, 3, 4, 5].map((i) => psqlAsync(burstPhoneSql(i))))).map(lastRow).sort();
+  assert.deepEqual(burstOutcomes, ['created', 'created', 'created', 'phone_rate_limited', 'phone_rate_limited']);
+  assert.equal(psql(`SELECT count(*) FROM public.website_lead_rate_limits WHERE bucket_key = 'phone:t10-burst';`), '3');
+
+  // 10f. IP rate limit blocks 3rd request when max=2 without creating a lead
+  assert.equal(asServiceRole(`SELECT outcome FROM public.submit_website_lead_atomic('${activePmSiteKey}', 'https://taha-rap.vercel.app', false, 'web:${activePmSiteKey}:ip-1', 'IP 1', '+91 98765 00104', NULL, 'PM', NULL, '{}'::jsonb, NULL, 'ip:t10-cap', 60, 2, 'phone:t10-ip1', 3600, 3);`), 'created');
+  assert.equal(asServiceRole(`SELECT outcome FROM public.submit_website_lead_atomic('${activePmSiteKey}', 'https://taha-rap.vercel.app', false, 'web:${activePmSiteKey}:ip-2', 'IP 2', '+91 98765 00105', NULL, 'PM', NULL, '{}'::jsonb, NULL, 'ip:t10-cap', 60, 2, 'phone:t10-ip2', 3600, 3);`), 'created');
+  assert.equal(asServiceRole(`SELECT outcome FROM public.submit_website_lead_atomic('${activePmSiteKey}', 'https://taha-rap.vercel.app', false, 'web:${activePmSiteKey}:ip-3', 'IP 3', '+91 98765 00106', NULL, 'PM', NULL, '{}'::jsonb, NULL, 'ip:t10-cap', 60, 2, 'phone:t10-ip3', 3600, 3);`), 'ip_rate_limited');
+  assert.equal(psql(`SELECT count(*) FROM public.leads WHERE idempotency_key = 'web:${activePmSiteKey}:ip-3';`), '0');
+
+  // 10g. Failed insert (NULL name) rolls back cleanly (zero partial lead, phone quota, IP quota, or rotation advance)
+  const beforeFailTs = psql(`SELECT id || '=' || COALESCE(last_pm_assigned_at::text, 'NULL') FROM public.profiles WHERE id IN ('${RAVI_ID}', '${PRIYA_ID}') ORDER BY id;`);
+  expectFail(
+    `BEGIN; SET LOCAL ROLE service_role; SELECT set_config('request.jwt.claim.role', 'service_role', true); SELECT * FROM public.submit_website_lead_atomic('${activePmSiteKey}', 'https://taha-rap.vercel.app', false, 'web:${activePmSiteKey}:fail-null', NULL, '+91 98765 00107', NULL, 'PM', NULL, '{}'::jsonb, 'note', 'ip:t10-fail', 60, 5, 'phone:t10-fail', 3600, 3); COMMIT;`,
+    /null value in column "name"/,
+    'Failed submit_website_lead_atomic insert must roll back',
+  );
+  assert.equal(psql(`SELECT id || '=' || COALESCE(last_pm_assigned_at::text, 'NULL') FROM public.profiles WHERE id IN ('${RAVI_ID}', '${PRIYA_ID}') ORDER BY id;`), beforeFailTs);
+  assert.equal(psql(`SELECT count(*) FROM public.website_lead_rate_limits WHERE bucket_key IN ('ip:t10-fail', 'phone:t10-fail');`), '0');
+
+  // 10h. Server-secret bypass works when Origin is omitted
+  assert.equal(
+    asServiceRole(`SELECT outcome || '|' || COALESCE(allowed_origin, 'NULL') FROM public.submit_website_lead_atomic('${activePmSiteKey}', NULL, true, 'web:${activePmSiteKey}:srv-1', 'Server Lead', '+91 98765 00108', NULL, 'PM', NULL, '{}'::jsonb, NULL, 'ip:t10-srv', 60, 5, 'phone:t10-srv', 3600, 3);`),
+    'created|NULL',
+  );
+  console.log('PASS 10: Consolidated submit_website_lead_atomic (single RPC, origin/site lock, specialization override, concurrent duplicates, burst phone cap, IP cap, rollback, grants & server secret) verified on PG16');
+
+  console.log('\nALL ISOLATED POSTGRESQL 16 WEBSITE LEAD & SPECIALIZATION POOL TESTS PASSED (10/10).\n');
 } finally {
   try { docker(['rm', '-f', CONTAINER]); } catch { /* ignore */ }
 }
