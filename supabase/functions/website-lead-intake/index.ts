@@ -1,24 +1,22 @@
 // Supabase Edge Function: website-lead-intake
 // Reusable Website / Landing Page Enquiry Intake Endpoint
 // - Completely independent from meta-lead-webhook (zero Meta behavior altered)
-// - Enforces registered site_key + strict Origin allowlist (or server secret)
-// - Validates fields, normalizes phone/service, checks honeypot & durable rate limits
-// - Deduplicates via idempotency_key (returning minimal response without leaking PII)
-// - Routes leads via existing public.assign_next_salesperson(p_specialization)
-// - Stores source='Website', meta_lead_id=NULL, meta_form_responses=NULL, website_metadata=JSONB
+// - Supports BOTH CORS simple requests (Content-Type: text/plain + payload.submission_id)
+//   AND legacy requests (Content-Type: application/json + Idempotency-Key header)
+// - Executes ALL DB checks/writes in ONE atomic RPC: public.submit_website_lead_atomic(...)
+//   (live site_key/is_active -> strict Origin allowlist -> IP RL -> idempotency lock ->
+//    phone RL -> authoritative specialization routing -> lead & note creation)
+// - Zero PII leaked in responses; execution remains strictly fail-closed
 
 import { createClient } from "npm:@supabase/supabase-js@2.45.6";
 import {
   isHoneypotTriggered,
-  isOriginAllowedAny,
-  isOriginAllowedForSite,
-  mapDbRowToSiteConfig,
   MAX_BODY_BYTES,
+  normalizeOrigin,
   resolveIdempotencyKey,
   secureCompare,
   sha256Hex,
   validateWebsiteLeadPayload,
-  type WebsiteIntegrationRow,
   type WebsiteSitesRegistry,
 } from "./helpers.ts";
 
@@ -27,7 +25,10 @@ const RATE_LIMIT_IP_MAX_REQUESTS = 5;
 const RATE_LIMIT_PHONE_WINDOW_SECONDS = 3600;
 const RATE_LIMIT_PHONE_MAX_REQUESTS = 3;
 
-function buildCorsHeaders(allowedOrigin: string | null): Record<string, string> {
+function buildCorsHeaders(
+  allowedOrigin: string | null,
+  isPreflight = false,
+): Record<string, string> {
   const headers: Record<string, string> = {
     "Access-Control-Allow-Methods": "POST, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Idempotency-Key, x-site-key, x-website-secret",
@@ -35,6 +36,9 @@ function buildCorsHeaders(allowedOrigin: string | null): Record<string, string> 
   };
   if (allowedOrigin) {
     headers["Access-Control-Allow-Origin"] = allowedOrigin;
+  }
+  if (isPreflight && allowedOrigin) {
+    headers["Access-Control-Max-Age"] = "86400";
   }
   return headers;
 }
@@ -53,15 +57,19 @@ function jsonResponse(
   });
 }
 
+let cachedSupabaseClient: ReturnType<typeof createClient> | null = null;
+
 function adminClient() {
+  if (cachedSupabaseClient) return cachedSupabaseClient;
   const url = Deno.env.get("SUPABASE_URL");
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   if (!url || !serviceRoleKey) {
     throw new Error("Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY.");
   }
-  return createClient(url, serviceRoleKey, {
+  cachedSupabaseClient = createClient(url, serviceRoleKey, {
     auth: { autoRefreshToken: false, persistSession: false },
   });
+  return cachedSupabaseClient;
 }
 
 function extractClientIp(req: Request): string {
@@ -76,34 +84,30 @@ function extractClientIp(req: Request): string {
 }
 
 /**
- * Loads the live website registry strictly from `public.website_integrations`.
- * The database registry is the sole authoritative source of truth so no unregistered
- * or legacy env-secret site can bypass CRM admin registration or deactivation.
+ * Checks whether an exact origin is registered on at least one active website
+ * in `public.website_integrations` (used for legacy CORS OPTIONS preflight only).
  */
-async function loadLiveRegistry(
+async function isOriginActiveInDb(
   supabase: ReturnType<typeof adminClient>,
-): Promise<{ ok: true; registry: WebsiteSitesRegistry } | { ok: false }> {
+  normalizedOrigin: string,
+): Promise<{ ok: true; allowed: boolean } | { ok: false }> {
   const { data, error } = await supabase
     .from("website_integrations")
-    .select("site_key, name, allowed_origins, default_specialization, is_active");
+    .select("id")
+    .eq("is_active", true)
+    .contains("allowed_origins", [normalizedOrigin])
+    .limit(1)
+    .maybeSingle();
 
   if (error) {
-    console.error("[website-lead-intake] Failed to load website_integrations registry:", error.message);
+    console.error("[website-lead-intake] Failed to check preflight origin:", error.message);
     return { ok: false };
   }
-
-  const registry: WebsiteSitesRegistry = {};
-  for (const row of (data ?? []) as WebsiteIntegrationRow[]) {
-    if (row?.site_key) {
-      registry[row.site_key.trim()] = mapDbRowToSiteConfig(row);
-    }
-  }
-  return { ok: true, registry };
+  return { ok: true, allowed: Boolean(data) };
 }
 
 Deno.serve(async (req: Request) => {
   const originHeader = req.headers.get("origin");
-  const emptyGlobalAllowlist = new Set<string>();
 
   let supabase: ReturnType<typeof adminClient>;
   try {
@@ -113,41 +117,35 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ success: false, error: "Service temporarily unavailable." }, 500, null);
   }
 
-  const loaded = await loadLiveRegistry(supabase);
-  if (!loaded.ok) {
-    return jsonResponse({ success: false, error: "Service temporarily unavailable." }, 500, null);
-  }
-  const registry = loaded.registry;
-
-  // 1. CORS Preflight
+  // 1. CORS Preflight — preserved for backward compatibility with application/json clients
   if (req.method === "OPTIONS") {
-    const matchedOrigin = isOriginAllowedAny(originHeader, registry, emptyGlobalAllowlist);
-    if (!matchedOrigin) {
-      return new Response(null, { status: 403, headers: buildCorsHeaders(null) });
+    const normalizedOrigin = normalizeOrigin(originHeader);
+    if (!normalizedOrigin) {
+      return new Response(null, { status: 403, headers: buildCorsHeaders(null, true) });
     }
-    return new Response(null, { status: 204, headers: buildCorsHeaders(matchedOrigin) });
+    const check = await isOriginActiveInDb(supabase, normalizedOrigin);
+    if (!check.ok) {
+      return jsonResponse({ success: false, error: "Service temporarily unavailable." }, 500, null);
+    }
+    if (!check.allowed) {
+      return new Response(null, { status: 403, headers: buildCorsHeaders(null, true) });
+    }
+    return new Response(null, { status: 204, headers: buildCorsHeaders(normalizedOrigin, true) });
   }
 
   if (req.method !== "POST") {
-    const matchedOrigin = isOriginAllowedAny(originHeader, registry, emptyGlobalAllowlist);
-    return jsonResponse({ success: false, error: "Method not allowed." }, 405, matchedOrigin);
-  }
-
-  // Fail closed if no sites are registered at all
-  if (Object.keys(registry).length === 0) {
-    return jsonResponse({ success: false, error: "Unregistered or inactive site_key." }, 403, null);
+    return jsonResponse({ success: false, error: "Method not allowed." }, 405, null);
   }
 
   try {
-    // 2. Enforce body size limit before JSON parsing
+    // 2. Enforce body size limit and parse JSON regardless of Content-Type
+    //    (supports both text/plain CORS simple requests and application/json legacy requests).
     const rawBody = await req.text();
     if (!rawBody || !rawBody.trim()) {
-      const preOrigin = isOriginAllowedAny(originHeader, registry, emptyGlobalAllowlist);
-      return jsonResponse({ success: false, error: "Empty request body." }, 400, preOrigin);
+      return jsonResponse({ success: false, error: "Empty request body." }, 400, null);
     }
     if (new TextEncoder().encode(rawBody).byteLength > MAX_BODY_BYTES) {
-      const preOrigin = isOriginAllowedAny(originHeader, registry, emptyGlobalAllowlist);
-      return jsonResponse({ success: false, error: "Request payload too large." }, 413, preOrigin);
+      return jsonResponse({ success: false, error: "Request payload too large." }, 413, null);
     }
 
     let payload: Record<string, unknown>;
@@ -158,127 +156,123 @@ Deno.serve(async (req: Request) => {
       }
       payload = parsed as Record<string, unknown>;
     } catch {
-      const preOrigin = isOriginAllowedAny(originHeader, registry, emptyGlobalAllowlist);
-      return jsonResponse({ success: false, error: "Invalid JSON payload." }, 400, preOrigin);
+      return jsonResponse({ success: false, error: "Invalid JSON payload." }, 400, null);
     }
 
-    // 3. Verify site_key and strict Origin allowlist (or server secret) BEFORE field validation
+    // 3. Silent Honeypot drop BEFORE any DB call (bots get zero DB quota or validation feedback)
+    if (isHoneypotTriggered(payload)) {
+      return jsonResponse({ success: true }, 200, null);
+    }
+
+    // 4. Pre-validate payload fields locally BEFORE touching the database.
+    //    site_key activity, allowed_origins, and authoritative default_specialization are
+    //    enforced live inside public.submit_website_lead_atomic(...).
     const rawSiteKey =
       (typeof payload.site_key === "string" ? payload.site_key.trim() : "") ||
       (req.headers.get("x-site-key")?.trim() || "");
-    const siteConfig = rawSiteKey ? registry[rawSiteKey] : undefined;
-    if (!siteConfig || siteConfig.active === false) {
-      const preOrigin = isOriginAllowedAny(originHeader, registry, emptyGlobalAllowlist);
-      return jsonResponse({ success: false, error: "Unregistered or inactive site_key." }, 403, preOrigin);
+    if (!rawSiteKey) {
+      return jsonResponse({ success: false, error: "Unregistered or inactive site_key." }, 403, null);
     }
 
+    const provisionalRegistry: WebsiteSitesRegistry = {
+      [rawSiteKey]: { allowed_origins: [], active: true },
+    };
+
+    const validation = validateWebsiteLeadPayload(
+      payload,
+      req.headers.get("x-site-key"),
+      req.headers.get("idempotency-key"),
+      provisionalRegistry,
+    );
+
+    if (!validation.ok) {
+      return jsonResponse({ success: false, error: validation.error }, validation.status, null);
+    }
+
+    const leadData = validation.data;
+
+    // 5. Verify optional server secret and normalize Origin header
     const serverSecret = Deno.env.get("WEBSITE_LEAD_SERVER_SECRET")?.trim();
     const providedSecret = req.headers.get("x-website-secret")?.trim() || null;
     const hasValidServerSecret = Boolean(
       serverSecret && providedSecret && secureCompare(providedSecret, serverSecret),
     );
-
-    let matchedOrigin: string | null = null;
-    if (originHeader) {
-      matchedOrigin = isOriginAllowedForSite(originHeader, siteConfig, emptyGlobalAllowlist);
-      if (!matchedOrigin && !hasValidServerSecret) {
-        return jsonResponse({ success: false, error: "Origin not allowed for this site." }, 403, null);
-      }
-    } else if (!hasValidServerSecret) {
-      return jsonResponse({ success: false, error: "Forbidden." }, 403, null);
+    const normalizedOrigin = normalizeOrigin(originHeader);
+    if (!normalizedOrigin && !hasValidServerSecret) {
+      return jsonResponse(
+        { success: false, error: originHeader ? "Origin not allowed for this site." : "Forbidden." },
+        403,
+        null,
+      );
     }
 
-    // 4. Silent Honeypot drop (runs before field validation so bots get no validation feedback)
-    if (isHoneypotTriggered(payload)) {
-      return jsonResponse({ success: true }, 200, matchedOrigin);
-    }
+    // 6. Compute hashes and idempotency key locally in parallel (sub-millisecond)
+    const [ipHash, idempotencyKey, phoneHash] = await Promise.all([
+      sha256Hex(`ip:${extractClientIp(req)}`),
+      resolveIdempotencyKey(leadData),
+      sha256Hex(`phone:${leadData.siteKey}:${leadData.normalizedPhone}`),
+    ]);
 
-    // 5. Validate payload fields
-    const validation = validateWebsiteLeadPayload(
-      payload,
-      req.headers.get("x-site-key"),
-      req.headers.get("idempotency-key"),
-      registry,
-    );
-
-    if (!validation.ok) {
-      return jsonResponse({ success: false, error: validation.error }, validation.status, matchedOrigin);
-    }
-
-    const leadData = validation.data;
-
-    // 6. IP Abuse Protection (runs first to guard against flood/probing from a single IP)
-    const ipHash = await sha256Hex(`ip:${extractClientIp(req)}`);
-    const { data: ipAllowed, error: ipRlErr } = await supabase.rpc(
-      "check_website_lead_rate_limit",
+    // 7. Single atomic DB round-trip:
+    //    live site_key/is_active -> strict Origin check -> IP RL -> idempotency lock + EXISTS ->
+    //    phone RL -> authoritative specialization routing -> lead & note creation.
+    const { data: rows, error: rpcError } = await supabase.rpc(
+      "submit_website_lead_atomic",
       {
-        p_bucket_key: `ip:${ipHash.slice(0, 32)}`,
-        p_window_seconds: RATE_LIMIT_IP_WINDOW_SECONDS,
-        p_max_requests: RATE_LIMIT_IP_MAX_REQUESTS,
-      },
-    );
-
-    if (ipRlErr) {
-      console.error("[website-lead-intake] IP rate-limit check failed:", ipRlErr.message);
-      return jsonResponse({ success: false, error: "Could not process request. Please try again." }, 500, matchedOrigin);
-    }
-    if (ipAllowed === false) {
-      return jsonResponse({ success: false, error: "Too many requests. Please try again later." }, 429, matchedOrigin);
-    }
-
-    // 7. Idempotency pre-check BEFORE phone quota so legitimate retries of an already-accepted
-    //    submission never consume phone submission quota or advance round-robin routing.
-    const idempotencyKey = await resolveIdempotencyKey(leadData);
-    const { data: existingIdemp, error: idempErr } = await supabase
-      .from("leads")
-      .select("id")
-      .eq("idempotency_key", idempotencyKey)
-      .maybeSingle();
-
-    if (idempErr) {
-      console.error("[website-lead-intake] Idempotency lookup failed:", idempErr.message);
-      return jsonResponse({ success: false, error: "Could not process request. Please try again." }, 500, matchedOrigin);
-    }
-    if (existingIdemp) {
-      return jsonResponse({ success: true, duplicate: true }, 200, matchedOrigin);
-    }
-
-    // 8. Atomic Idempotency Claim + Phone Quota + Specialization Round-Robin + Lead & Note Creation
-    //    Checking phone quota inside the idempotency-locked RPC guarantees concurrent identical
-    //    submissions create at most 1 lead, consume at most 1 phone quota entry, advance
-    //    round-robin at most once, and roll back cleanly on any insert failure.
-    const phoneHash = await sha256Hex(`phone:${leadData.siteKey}:${leadData.normalizedPhone}`);
-    const { data: atomicRows, error: atomicError } = await supabase.rpc(
-      "create_website_lead_atomic",
-      {
+        p_site_key: leadData.siteKey,
+        p_origin: normalizedOrigin,
+        p_has_valid_server_secret: hasValidServerSecret,
         p_idempotency_key: idempotencyKey,
         p_name: leadData.name,
         p_phone: leadData.phone,
         p_email: leadData.email,
         p_service: leadData.service,
-        p_specialization: leadData.specialization,
+        p_fallback_specialization: leadData.specialization,
         p_website_metadata: leadData.websiteMetadata,
         p_initial_note: leadData.message || null,
+        p_ip_bucket_key: `ip:${ipHash.slice(0, 32)}`,
+        p_ip_window_seconds: RATE_LIMIT_IP_WINDOW_SECONDS,
+        p_ip_max_requests: RATE_LIMIT_IP_MAX_REQUESTS,
         p_phone_bucket_key: `phone:${phoneHash.slice(0, 32)}`,
         p_phone_window_seconds: RATE_LIMIT_PHONE_WINDOW_SECONDS,
         p_phone_max_requests: RATE_LIMIT_PHONE_MAX_REQUESTS,
       },
     );
 
-    if (atomicError) {
-      console.error("[website-lead-intake] Atomic lead creation failed:", atomicError.message);
-      return jsonResponse({ success: false, error: "Could not submit enquiry. Please try again." }, 500, matchedOrigin);
+    if (rpcError) {
+      console.error("[website-lead-intake] Atomic submit failed:", rpcError.message);
+      return jsonResponse({ success: false, error: "Could not submit enquiry. Please try again." }, 500, null);
     }
 
-    const resultRow = Array.isArray(atomicRows) ? atomicRows[0] : atomicRows;
-    if (resultRow?.duplicate) {
+    const resultRow = Array.isArray(rows) ? rows[0] : rows;
+    const outcome = resultRow?.outcome as string | undefined;
+    const matchedOrigin = (resultRow?.allowed_origin as string | null) ?? null;
+
+    if (outcome === "unregistered_site") {
+      return jsonResponse({ success: false, error: "Unregistered or inactive site_key." }, 403, null);
+    }
+    if (outcome === "origin_forbidden") {
+      return jsonResponse({ success: false, error: "Origin not allowed for this site." }, 403, null);
+    }
+    if (outcome === "ip_rate_limited") {
+      return jsonResponse({ success: false, error: "Too many requests. Please try again later." }, 429, matchedOrigin);
+    }
+    if (outcome === "duplicate") {
       return jsonResponse({ success: true, duplicate: true }, 200, matchedOrigin);
     }
-    if (resultRow?.rate_limited) {
-      return jsonResponse({ success: false, error: "Too many submissions for this phone number. Please try again later." }, 429, matchedOrigin);
+    if (outcome === "phone_rate_limited") {
+      return jsonResponse(
+        { success: false, error: "Too many submissions for this phone number. Please try again later." },
+        429,
+        matchedOrigin,
+      );
+    }
+    if (outcome === "created") {
+      return jsonResponse({ success: true, duplicate: false }, 201, matchedOrigin);
     }
 
-    return jsonResponse({ success: true, duplicate: false }, 201, matchedOrigin);
+    console.error("[website-lead-intake] Unexpected RPC outcome:", outcome);
+    return jsonResponse({ success: false, error: "Could not submit enquiry. Please try again." }, 500, null);
   } catch (err) {
     console.error("[website-lead-intake] Unhandled error:", err instanceof Error ? err.message : String(err));
     return jsonResponse({ success: false, error: "Internal server error." }, 500, null);

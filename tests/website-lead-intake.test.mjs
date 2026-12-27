@@ -261,20 +261,50 @@ console.log('PASS 5: SQL migration schema, atomic RPC, protection triggers, and 
 
 // 6. Edge Function & CRM UI integration invariants (zero Meta regressions)
 {
-  assert.match(edgeIndexSrc, /create_website_lead_atomic/);
-  assert.match(edgeIndexSrc, /check_website_lead_rate_limit/);
+  assert.match(edgeIndexSrc, /submit_website_lead_atomic/);
   assert.doesNotMatch(edgeIndexSrc, /Access-Control-Allow-Origin":\s*"\*"/);
 
-  // Regression guard: Edge Function must run IP rate limit -> idempotency pre-check -> atomic RPC (with phone bucket)
-  const ipRlPos = edgeIndexSrc.indexOf('p_bucket_key: `ip:');
-  const idempPrePos = edgeIndexSrc.indexOf('.eq("idempotency_key", idempotencyKey)');
-  const atomicCallPos = edgeIndexSrc.indexOf('"create_website_lead_atomic"');
-  const phoneBucketArgPos = edgeIndexSrc.indexOf('p_phone_bucket_key:');
-  assert.ok(
-    ipRlPos > 0 && idempPrePos > ipRlPos && atomicCallPos > idempPrePos && phoneBucketArgPos > atomicCallPos,
-    'Order must be: IP rate limit -> idempotency pre-check -> create_website_lead_atomic(p_phone_bucket_key)',
+  // Regression guard: Edge Function uses single consolidated atomic RPC submit_website_lead_atomic
+  // supporting both text/plain CORS simple requests and legacy application/json + Idempotency-Key.
+  assert.match(edgeIndexSrc, /"submit_website_lead_atomic"/);
+  assert.match(edgeIndexSrc, /p_ip_bucket_key:\s*`ip:/);
+  assert.match(edgeIndexSrc, /p_phone_bucket_key:\s*`phone:/);
+  assert.match(edgeIndexSrc, /outcome === "unregistered_site"/);
+  assert.match(edgeIndexSrc, /outcome === "origin_forbidden"/);
+  assert.match(edgeIndexSrc, /outcome === "ip_rate_limited"/);
+  assert.match(edgeIndexSrc, /outcome === "duplicate"/);
+  assert.match(edgeIndexSrc, /outcome === "phone_rate_limited"/);
+  assert.match(edgeIndexSrc, /outcome === "created"/);
+  assert.doesNotMatch(
+    edgeIndexSrc,
+    /\.from\("leads"\)\s*\.select\("id"\)\s*\.eq\("idempotency_key"/,
+    'Redundant sequential idempotency pre-check should stay removed (handled atomically inside RPC)',
   );
-  assert.match(edgeIndexSrc, /resultRow\?\.rate_limited/);
+  assert.match(edgeIndexSrc, /"Access-Control-Max-Age"\]\s*=\s*"86400"/);
+  assert.match(edgeIndexSrc, /cachedSupabaseClient/);
+  assert.match(edgeIndexSrc, /isHoneypotTriggered/);
+  assert.match(edgeIndexSrc, /MAX_BODY_BYTES/);
+
+  // Verify additive consolidated RPC migration security & strict lock ordering
+  const submitRpcSql = fs.readFileSync(
+    path.join(repoRoot, 'supabase/migrations/20261227100000_submit_website_lead_atomic.sql'),
+    'utf8',
+  );
+  const bodySql = submitRpcSql.slice(submitRpcSql.indexOf('-- 1. Live authoritative site lookup'));
+  const sitePos = bodySql.indexOf('FROM public.website_integrations');
+  const originPos = bodySql.indexOf("'origin_forbidden'");
+  const ipPos = bodySql.indexOf('v_clean_ip_bucket');
+  const idempPos = bodySql.indexOf("pg_advisory_xact_lock(hashtext('website_lead_idemp:'");
+  const phonePos = bodySql.indexOf('v_clean_phone_bucket');
+  const assignPos = bodySql.indexOf('public.assign_next_salesperson(v_specialization)');
+  assert.ok(
+    sitePos > 0 && originPos > sitePos && ipPos > originPos && idempPos > ipPos && phonePos > idempPos && assignPos > phonePos,
+    'Order inside submit_website_lead_atomic must be: site -> origin -> IP RL -> idempotency lock -> phone RL -> assign_next_salesperson',
+  );
+  assert.match(submitRpcSql, /SECURITY DEFINER/);
+  assert.match(submitRpcSql, /SET search_path = public/);
+  assert.match(submitRpcSql, /REVOKE ALL ON FUNCTION public\.submit_website_lead_atomic\([\s\S]*?FROM PUBLIC, anon, authenticated;/);
+  assert.match(submitRpcSql, /GRANT EXECUTE ON FUNCTION public\.submit_website_lead_atomic\([\s\S]*?TO service_role;/);
 
   assert.match(appSrc, /'Website'/);
   assert.match(appSrc, /aria-label="Website Attribution"/);

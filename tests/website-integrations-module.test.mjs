@@ -206,7 +206,7 @@ console.log('PASS 3: Integration instructions and Claude prompt content verified
   assert.match(adminIndexSrc, /error\.code === "23505"/);
 
   assert.match(intakeIndexSrc, /\.from\("website_integrations"\)/);
-  assert.match(intakeIndexSrc, /mapDbRowToSiteConfig/);
+  assert.match(intakeIndexSrc, /submit_website_lead_atomic/);
   assert.doesNotMatch(
     intakeIndexSrc,
     /WEBSITE_LEAD_SITES_JSON/,
